@@ -20,6 +20,8 @@ references (`boards-contract.md` for building boards and the channel layout,
 # Install
 python -m pip install -r requirements.txt          # runtime
 python -m pip install -r requirements-dev.txt       # + test deps
+# Add `-c constraints.txt` to get the exact versions CI and the Docker image use
+# (constraints.txt pins them; its header says how to refresh it).
 
 # Lint (gates CI; config in ruff.toml)
 ruff check ftabot scripts tests                     # lint

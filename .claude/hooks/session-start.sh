@@ -12,6 +12,6 @@ cd "${CLAUDE_PROJECT_DIR:-.}"
 
 # requirements-dev.txt pulls in runtime deps (-r requirements.txt) plus ruff and
 # pytest, so this single install readies linting, tests, and the smoke scripts.
-python -m pip install --quiet --disable-pip-version-check -r requirements-dev.txt
+python -m pip install --quiet --disable-pip-version-check -r requirements-dev.txt -c constraints.txt
 
 echo "session-start: dependencies installed (ruff + pytest + runtime)."
