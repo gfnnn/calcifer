@@ -509,9 +509,16 @@ class Database:
     async def set_raid_team(self, member_id: int, team: str | None) -> None:
         await self._write_manual(member_id, raid_team=team)
 
-    async def clear_wowaudit_team_except(self, names: Iterable[str]) -> int:
+    async def clear_wowaudit_team_except(
+        self,
+        names: Iterable[str],
+        *,
+        keys: Iterable[tuple[str, str]] | None = None,
+    ) -> int:
         """Clear the sync-owned ``wowaudit_team`` for anyone no longer on the
-        WoW Audit roster (matched by lowercased character name).
+        WoW Audit roster (matched by lowercased character name, or by
+        lowercased ``(name, realm)`` when ``keys`` is given, which tells two
+        namesakes on connected realms apart).
 
         ``upsert_synced`` skips ``None`` on update so a roster sync can't null a
         good value, which means a character dropped from the WoW Audit team would
@@ -520,14 +527,19 @@ class Database:
         the current roster. Returns the number of rows cleared.
         """
         keep = {n.lower() for n in names}
+        keep_keys = None if keys is None else {(n.lower(), r.lower()) for n, r in keys}
         cur = await self.conn.execute(
-            "SELECT id, character_name FROM members WHERE wowaudit_team IS NOT NULL"
+            "SELECT id, character_name, realm_slug FROM members "
+            "WHERE wowaudit_team IS NOT NULL"
         )
-        stale = [
-            row["id"]
-            for row in await cur.fetchall()
-            if row["character_name"].lower() not in keep
-        ]
+
+        def _kept(row) -> bool:
+            if keep_keys is not None:
+                key = (row["character_name"].lower(), (row["realm_slug"] or "").lower())
+                return key in keep_keys
+            return row["character_name"].lower() in keep
+
+        stale = [row["id"] for row in await cur.fetchall() if not _kept(row)]
         if not stale:
             return 0
         ts = now_iso()

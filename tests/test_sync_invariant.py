@@ -721,3 +721,115 @@ async def test_raider_dropped_from_wowaudit_is_pruned_once_it_answers(db, monkey
 
     assert result.pruned == 1
     assert await db.get_member("Crossrealm", "hellfire", "eu") is None
+
+
+# --- same name on two connected realms ---------------------------------------
+
+
+def _namesakes() -> list[Member]:
+    """Two guild members called Ember, on two connected realms."""
+    return [
+        Member("Ember", realm_slug="hellfire", region="eu", role="DPS", class_name="Mage"),
+        Member("Ember", realm_slug="arathor", region="eu", role="TANK",
+               class_name="Warrior"),
+    ]
+
+
+async def test_wowaudit_team_tag_lands_on_the_right_namesake(db, monkeypatch):
+    monkeypatch.setattr(sync, "RaiderIOClient", _make_fake_rio(_namesakes()))
+    raider = [Member("Ember", realm_slug="hellfire", region="eu")]
+    monkeypatch.setattr(sync, "WowAuditClient", _wa_with(raider))
+
+    result = await sync_guild(db, Config(wowaudit_api_key="k"))
+
+    assert result.fetched == 2  # matched to the roster row, not added again
+    assert (await db.get_member("Ember", "hellfire", "eu")).wowaudit_team == "Cinder"
+    assert (await db.get_member("Ember", "arathor", "eu")).wowaudit_team is None
+
+
+async def test_blizzard_rank_goes_to_each_namesake(db, monkeypatch):
+    monkeypatch.setattr(sync, "RaiderIOClient", _make_fake_rio(_namesakes()))
+
+    class _BZ:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def guild_roster(self, name, realm):
+            return [("Ember", "hellfire", 80, 1), ("Ember", "arathor", 70, 5)]
+
+        async def enrich_character(self, member):
+            return None
+
+    monkeypatch.setattr(sync, "BlizzardClient", _BZ)
+    await sync_guild(
+        db, Config(blizzard_client_id="id", blizzard_client_secret="secret")
+    )
+
+    officer = await db.get_member("Ember", "hellfire", "eu")
+    alt = await db.get_member("Ember", "arathor", "eu")
+    assert (officer.guild_rank, officer.level) == (1, 80)
+    assert (alt.guild_rank, alt.level) == (5, 70)
+
+
+async def test_a_new_namesake_is_enriched_even_when_the_other_is_fresh(db, monkeypatch):
+    enriched: list[tuple[str, str]] = []
+
+    def _rio(roster):
+        base = _make_fake_rio(roster)
+
+        class _Recording(base):
+            async def enrich_all(self, members, *, concurrency=3, on_batch=None):
+                for m in members:
+                    enriched.append((m.character_name, m.realm_slug))
+                    m.item_level = 600.0
+                if on_batch:
+                    await on_batch(list(members), len(members), len(members))
+                return members
+
+        return _Recording
+
+    roster = _namesakes()
+    monkeypatch.setattr(sync, "RaiderIOClient", _rio(roster[:1]))
+    await sync_guild(db, Config())  # Ember-Hellfire is now freshly enriched
+    enriched.clear()
+
+    monkeypatch.setattr(sync, "RaiderIOClient", _rio(roster))
+    await sync_guild(db, Config())
+
+    assert enriched == [("Ember", "arathor")]
+
+
+async def test_a_wowaudit_realm_spelled_differently_still_matches_by_name(db, monkeypatch):
+    # The fallback that keeps today's behaviour: when a name is unique on the
+    # roster, a realm the sources spell differently must not split one
+    # character into two rows.
+    monkeypatch.setattr(sync, "RaiderIOClient", _make_fake_rio(_roster()))
+    raider = [Member("Alpha", realm_slug="Hellfire (EU)", region="eu")]
+    monkeypatch.setattr(sync, "WowAuditClient", _wa_with(raider))
+
+    result = await sync_guild(db, Config(wowaudit_api_key="k"))
+
+    assert result.fetched == 2 and await db.count() == 2
+    assert (await db.get_member("Alpha", "hellfire", "eu")).wowaudit_team == "Cinder"
+
+
+async def test_a_stale_team_tag_on_a_namesake_is_cleared(db, monkeypatch):
+    # Only Ember-Hellfire is on the WoW Audit team. A tag left on her namesake
+    # must not survive just because the two share a name.
+    await db.upsert_synced(
+        Member("Ember", realm_slug="arathor", region="eu", wowaudit_team="Cinder")
+    )
+    monkeypatch.setattr(sync, "RaiderIOClient", _make_fake_rio(_namesakes()))
+    raider = [Member("Ember", realm_slug="hellfire", region="eu")]
+    monkeypatch.setattr(sync, "WowAuditClient", _wa_with(raider))
+
+    await sync_guild(db, Config(wowaudit_api_key="k"))
+
+    assert (await db.get_member("Ember", "hellfire", "eu")).wowaudit_team == "Cinder"
+    assert (await db.get_member("Ember", "arathor", "eu")).wowaudit_team is None
