@@ -104,7 +104,7 @@ switch to the richer WoW Audit data set.
 | `/me` | Your own team characters at a glance (ilvl / M+ / vault / wishlist). *Team roster only.* |
 | `/stats` | Team roster summary (counts by role/class, average M+). *Team roster only.* |
 | `/gmreport` | **GM view**: guild health score, officers, composition, buff coverage. |
-| `/raidcheck [team]` | **Raid Leader view**: readiness board with per-raider flags. *Team roster only.* |
+| `/raidcheck [team]` | **Raid Leader view**: readiness board with per-raider flags. *Team roster, officers and the GM.* |
 | `/loot [player]` | Loot history for a team player, or the team fairness overview. *Team roster only.* |
 | `/wishlist <player>` | A team player's BiS wishlist progress. *Team roster only.* |
 | `/lootpriority <item>` | Advisory loot-council priority for a dropped item. *Team roster only.* |
