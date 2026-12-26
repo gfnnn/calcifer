@@ -522,6 +522,19 @@ class JourneyCog(commands.Cog):
 
     # -- startup ---------------------------------------------------------------
 
+    @staticmethod
+    async def _members_loaded(guild) -> bool:
+        """True once ``guild.members`` is the whole server. discord.py fires
+        ``on_ready`` even when loading the member list timed out, so ask for
+        the rest here and report whether it arrived."""
+        if getattr(guild, "chunked", True):
+            return True
+        try:
+            await guild.chunk()
+        except (discord.DiscordException, asyncio.TimeoutError):
+            return False
+        return bool(getattr(guild, "chunked", True))
+
     @commands.Cog.listener()
     async def on_ready(self) -> None:
         guild = self._home_guild()
@@ -529,6 +542,14 @@ class JourneyCog(commands.Cog):
             log.warning("journey: no home server found (set DISCORD_GUILD_ID)")
             return
         await self.invites.refresh(guild)
+        if not await self._members_loaded(guild):
+            # A partial list would log everyone missing from it as having left
+            # (and as re-joined later). Wait for the next ready instead.
+            log.warning(
+                "journey: the member list has not finished loading, so the "
+                "startup reconcile is skipped until the next ready"
+            )
+            return
         present = [
             journey.Present(
                 discord_id=str(m.id),
