@@ -53,11 +53,14 @@ class MembersCog(commands.Cog):
         )
         rank_name = identity.get("rank_name") if identity else None
         officer = _is_admin(interaction, self.cfg.admin_role_name)
+        # An officer's card carries the officer note. A card with a note on it
+        # is shown to the officer alone, never posted to the channel.
         await interaction.response.send_message(
             embed=member_embed(
                 m, include_private=officer, rank_name=rank_name,
                 emoji=guild_emoji_map(self.bot),
-            )
+            ),
+            ephemeral=officer and bool(m.notes),
         )
 
     @app_commands.command(

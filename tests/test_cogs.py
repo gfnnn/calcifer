@@ -630,3 +630,41 @@ async def test_feed_test_falls_back_to_fetch_channel(db):
     await FeedsCog.test.callback(cog, it, _choice("wowhead"))
     assert channel.sent  # the sample alert was posted via fetch_channel
     assert "Posted" in it.response.content
+
+
+# --- /member: officer notes stay private --------------------------------------
+
+
+async def _note_on_ashbringer(db, text="trial ends soon"):
+    m = await db.get_member("Ashbringer", "hellfire", "eu")
+    await db.set_note(m.id, text)
+
+
+async def test_member_card_with_a_note_is_private_to_the_officer(db):
+    # An officer's card carries the officer note, so it must not be posted to
+    # the channel for everyone to read.
+    await _seed(db)
+    await _note_on_ashbringer(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    officer = _Interaction(perms=_Perms(manage_guild=True))
+    await MembersCog.member.callback(cog, officer, "Ashbringer")
+    assert any(f.name == "Notes" for f in officer.response.embed.fields)
+    assert officer.response.ephemeral is True
+
+
+async def test_member_card_without_a_note_stays_public_for_an_officer(db):
+    await _seed(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    officer = _Interaction(perms=_Perms(manage_guild=True))
+    await MembersCog.member.callback(cog, officer, "Ashbringer")
+    assert officer.response.ephemeral is False
+
+
+async def test_member_card_for_a_member_is_public_and_has_no_note(db):
+    await _seed(db)
+    await _note_on_ashbringer(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    member = _Interaction()
+    await MembersCog.member.callback(cog, member, "Ashbringer")
+    assert all(f.name != "Notes" for f in member.response.embed.fields)
+    assert member.response.ephemeral is False
