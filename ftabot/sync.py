@@ -28,6 +28,19 @@ from .services.wowaudit import WowAuditClient
 
 log = logging.getLogger("ftabot.sync")
 
+# The prune guard. A roster fetch can succeed and still be wrong (a truncated
+# response, a stale crawl), and pruning deletes a character together with the
+# officer-entered fields on it. So a single sync refuses to remove more than
+# this share of the stored roster, unless only a handful of rows are involved.
+# Real departures come a few at a time; anything larger needs `force_prune`.
+PRUNE_GUARD_SHARE = 0.2
+PRUNE_GUARD_MIN_ROWS = 5
+
+
+def _prune_blocked(stale: int, stored: int) -> bool:
+    """True when removing ``stale`` of ``stored`` rows looks like a bad fetch."""
+    return stale > max(PRUNE_GUARD_MIN_ROWS, PRUNE_GUARD_SHARE * stored)
+
 
 @dataclass
 class SyncResult:
@@ -75,8 +88,13 @@ async def sync_guild(
     realm: str | None = None,
     region: str | None = None,
     prune: bool = True,
+    force_prune: bool = False,
 ) -> SyncResult:
-    """Run a full roster sync into ``db``. Safe to call repeatedly."""
+    """Run a full roster sync into ``db``. Safe to call repeatedly.
+
+    ``force_prune`` overrides the prune guard (see ``PRUNE_GUARD_SHARE``) for
+    the rare real case of a large share of the guild leaving at once.
+    """
     name = name or config.guild_name
     realm = realm or config.guild_realm
     region = region or config.guild_region
@@ -195,9 +213,8 @@ async def sync_guild(
     #      are still fresh (so repeat syncs are fast), always enrich raiders, and
     #      cap the rest if configured (the long tail refreshes oldest-first over
     #      successive runs).
-    existing_by_name = {
-        m.character_name.lower(): m for m in await db.all_members()
-    }
+    stored_before = await db.all_members()
+    existing_by_name = {m.character_name.lower(): m for m in stored_before}
     to_enrich = _select_for_enrichment(
         members,
         existing_by_name,
@@ -308,7 +325,28 @@ async def sync_guild(
             "Roster fetch returned 0 members; skipping prune to protect the table."
         )
     elif prune:
-        pruned = await db.prune_missing(present_ids)
+        keep = set(present_ids)
+        # A raider WoW Audit knows but the Raider.IO guild roster does not
+        # (cross realm) only reaches `members` through WoW Audit. When WoW
+        # Audit did not answer with a roster this run, their absence says
+        # nothing, so they are kept rather than pruned as "left the guild".
+        if config.wowaudit_enabled and not (wa_roster_synced and raider_names):
+            keep.update(
+                m.id for m in stored_before if m.id is not None and m.wowaudit_team
+            )
+        stored_ids = {m.id for m in stored_before if m.id is not None}
+        stale = len(stored_ids - keep)
+        if not force_prune and _prune_blocked(stale, len(stored_ids)):
+            msg = (
+                f"Prune skipped: {stale} of {len(stored_ids)} stored members "
+                "were missing from the roster, which looks like a bad fetch. "
+                "Nothing was removed. If they really left, run `/sync` with "
+                "`force` on"
+            )
+            log.warning("%s", msg)
+            warnings.append(msg)
+        else:
+            pruned = await db.prune_missing(keep)
 
     # 5: persist the wishlists gathered from WoW Audit, refresh completion %.
     wishlist_items = 0

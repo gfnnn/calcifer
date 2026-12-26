@@ -254,7 +254,7 @@ async def test_admin_lookup_unknown_member(db):
 async def test_admin_sync_invokes_sync_guild(db, monkeypatch):
     from ftabot.cogs import admin as admin_mod
 
-    async def _fake_sync(database, config, *, prune=True):
+    async def _fake_sync(database, config, *, prune=True, force_prune=False):
         return SyncResult(fetched=2, upserted=2, sources=("Raider.IO",))
 
     monkeypatch.setattr(admin_mod, "sync_guild", _fake_sync)
@@ -668,3 +668,23 @@ async def test_member_card_for_a_member_is_public_and_has_no_note(db):
     await MembersCog.member.callback(cog, member, "Ashbringer")
     assert all(f.name != "Notes" for f in member.response.embed.fields)
     assert member.response.ephemeral is False
+
+
+# --- /sync force: the prune-guard override ------------------------------------
+
+
+async def test_sync_command_passes_force_to_the_prune_guard(db, monkeypatch):
+    from ftabot.cogs import admin as admin_mod
+
+    seen = {}
+
+    async def _fake_sync(_db, _cfg, *, prune=True, force_prune=False):
+        seen.update(prune=prune, force_prune=force_prune)
+        return SyncResult(fetched=2, upserted=2, sources=("Raider.IO",))
+
+    monkeypatch.setattr(admin_mod, "sync_guild", _fake_sync)
+    cog = AdminCog(_Bot(db, _cfg()))
+    it = _Interaction(perms=_Perms(manage_guild=True))
+    await AdminCog.sync.callback(cog, it, prune=True, force=True)
+
+    assert seen == {"prune": True, "force_prune": True}

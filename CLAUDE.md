@@ -130,6 +130,9 @@ Key flow and layering:
 - **`sync.py`** — orchestrates fetch → enrich → upsert → prune → loot/wishlist →
   snapshot, returning a `SyncResult`. `enrich_max_age_hours`/`enrich_limit` throttle
   re-enrichment; raiders are always enriched.
+  The **prune guard** (`PRUNE_GUARD_SHARE`) skips a prune that would remove a
+  large share of the stored roster (a partial fetch must never delete manual
+  fields); `force_prune` / `/sync force` overrides it.
 - **`metrics.py`** — pure scoring functions (activity, readiness, guild health,
   loot priority). No I/O — keep it pure and unit-test it directly. "Active"
   reads `last_login` (WoW Audit), else `last_crawled_at` (Raider.IO's crawl

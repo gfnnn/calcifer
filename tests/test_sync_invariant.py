@@ -592,3 +592,132 @@ async def test_sync_wowaudit_keeps_tags_when_characters_fails(db, monkeypatch):
 
     ex = await db.get_member("Exraider", "hellfire", "eu")
     assert ex.wowaudit_team == "Progression"   # not cleared on a failed fetch
+
+
+# --- prune guard: a bad fetch must never delete officer-entered data ---------
+
+
+def _big_roster(n: int = 40) -> list[Member]:
+    return [
+        Member(f"Member{i:02d}", realm_slug="hellfire", region="eu", role="DPS",
+               class_name="Mage")
+        for i in range(n)
+    ]
+
+
+def _wa_with(characters: list[Member] | None):
+    """A WoW Audit fake whose roster is ``characters`` (``None`` = it is down)."""
+
+    class _WA:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def team_name(self):
+            return "Cinder"
+
+        async def characters(self):
+            if characters is None:
+                raise RuntimeError("wowaudit down")
+            return [copy.deepcopy(m) for m in characters]
+
+        async def vault_slots(self):
+            return {}
+
+        async def wishlists(self):
+            return []
+
+        async def recent_attendance(self):
+            return []
+
+        async def upcoming_raid_signups(self, *, tz=None, now=None):
+            return None
+
+    return _WA
+
+
+async def test_partial_roster_does_not_prune_most_of_the_guild(db, monkeypatch):
+    roster = _big_roster()
+    monkeypatch.setattr(sync, "RaiderIOClient", _make_fake_rio(roster))
+    await sync_guild(db, Config())
+    noted = await db.get_member("Member30", "hellfire", "eu")
+    await db.set_note(noted.id, "officer note")
+    await db.set_discord_link(noted.id, "555")
+
+    del roster[3:]  # Raider.IO hands back 3 of 40
+    result = await sync_guild(db, Config())
+
+    assert result.pruned == 0
+    assert await db.count() == 40
+    survivor = await db.get_member("Member30", "hellfire", "eu")
+    assert (survivor.notes, survivor.discord_id) == ("officer note", "555")
+    assert any("37 of 40" in w for w in result.warnings)
+
+
+async def test_force_prune_removes_a_large_share_on_request(db, monkeypatch):
+    roster = _big_roster()
+    monkeypatch.setattr(sync, "RaiderIOClient", _make_fake_rio(roster))
+    await sync_guild(db, Config())
+
+    del roster[3:]
+    result = await sync_guild(db, Config(), force_prune=True)
+
+    assert result.pruned == 37
+    assert await db.count() == 3
+
+
+async def test_a_few_departures_from_a_large_guild_are_still_pruned(db, monkeypatch):
+    roster = _big_roster()
+    monkeypatch.setattr(sync, "RaiderIOClient", _make_fake_rio(roster))
+    await sync_guild(db, Config())
+
+    del roster[36:]  # four people left
+    result = await sync_guild(db, Config())
+
+    assert result.pruned == 4
+    assert await db.count() == 36
+    assert result.warnings == ()
+
+
+async def test_wowaudit_outage_keeps_its_cross_realm_raiders(db, monkeypatch):
+    # A raider WoW Audit knows but Raider.IO's guild roster does not (cross
+    # realm) only reaches the sync through WoW Audit. One failed WoW Audit
+    # call must not delete them, and their manual fields, as "left the guild".
+    monkeypatch.setattr(sync, "RaiderIOClient", _make_fake_rio(_roster()))
+    cross = [Member("Crossrealm", class_name="Mage", role="DPS")]
+    cfg = Config(wowaudit_api_key="k")
+
+    monkeypatch.setattr(sync, "WowAuditClient", _wa_with(cross))
+    await sync_guild(db, cfg)
+    raider = await db.get_member("Crossrealm", "hellfire", "eu")
+    await db.set_note(raider.id, "trial ends 1 Feb")
+
+    monkeypatch.setattr(sync, "WowAuditClient", _wa_with(None))
+    result = await sync_guild(db, cfg)
+
+    assert result.pruned == 0
+    kept = await db.get_member("Crossrealm", "hellfire", "eu")
+    assert kept is not None and kept.notes == "trial ends 1 Feb"
+
+
+async def test_raider_dropped_from_wowaudit_is_pruned_once_it_answers(db, monkeypatch):
+    monkeypatch.setattr(sync, "RaiderIOClient", _make_fake_rio(_roster()))
+    cfg = Config(wowaudit_api_key="k")
+    monkeypatch.setattr(
+        sync, "WowAuditClient",
+        _wa_with([Member("Alpha"), Member("Crossrealm", class_name="Mage")]),
+    )
+    await sync_guild(db, cfg)
+    assert await db.get_member("Crossrealm", "hellfire", "eu") is not None
+
+    # WoW Audit answers with a real roster that no longer has the raider.
+    monkeypatch.setattr(sync, "WowAuditClient", _wa_with([Member("Alpha")]))
+    result = await sync_guild(db, cfg)
+
+    assert result.pruned == 1
+    assert await db.get_member("Crossrealm", "hellfire", "eu") is None

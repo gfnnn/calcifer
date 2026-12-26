@@ -114,7 +114,7 @@ switch to the richer WoW Audit data set.
 
 | Command | Description |
 | --- | --- |
-| `/sync [prune]` | Refresh the roster from the APIs. |
+| `/sync [prune] [force]` | Refresh the roster from the APIs. A sync refuses to remove more than a fifth of the stored roster in one run (a partial fetch would otherwise delete notes and links); `force` overrides that when people really did leave. |
 | `/link <name> [@user]` | Link/unlink a character to a Discord user. |
 | `/setmain <alt> [main]` | Flag a character as an alt of a main (or clear it). |
 | `/note <name> [text]` | Set/clear an officer note on a member. |
@@ -444,6 +444,10 @@ Or use `/sync` from Discord whenever an officer wants an on-demand refresh.
 
 By default a sync **prunes** characters who are no longer on the guild roster.
 Pass `--no-prune` (CLI) or `prune: false` (`/sync`) to keep them.
+A prune that would remove more than a fifth of the stored roster in one run is
+skipped with a warning, because a partial roster fetch looks exactly like a mass
+departure and pruning deletes the officer-entered fields too. `/sync force: true`
+overrides it. Raiders that only WoW Audit knows are kept while WoW Audit is down.
 
 ---
 

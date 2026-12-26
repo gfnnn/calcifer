@@ -30,14 +30,19 @@ class AdminCog(commands.Cog):
         return await require_admin(interaction, self.cfg.admin_role_name)
 
     @app_commands.command(name="sync", description="Refresh the roster from Raider.IO (+ Blizzard/WCL).")
-    @app_commands.describe(prune="Remove characters no longer in the guild (default: yes)")
+    @app_commands.describe(
+        prune="Remove characters no longer in the guild (default: yes)",
+        force="Remove them even when a large share of the roster is missing (default: no)",
+    )
     async def sync(
-        self, interaction: discord.Interaction, prune: bool = True
+        self, interaction: discord.Interaction, prune: bool = True, force: bool = False
     ) -> None:
         if not await self._ensure_admin(interaction):
             return
         await interaction.response.defer(thinking=True)
-        result = await sync_guild(self.bot.db, self.cfg, prune=prune)
+        result = await sync_guild(
+            self.bot.db, self.cfg, prune=prune, force_prune=force
+        )
         await interaction.followup.send(result.summary())
 
     @app_commands.command(name="link", description="Link a character to a Discord user.")
