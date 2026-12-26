@@ -12,6 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from .cogs._errors import report_failure
 from .cogs._guards import require_home_guild
 from .config import Config
 from .db import Database
@@ -29,6 +30,19 @@ class HomeGuildTree(app_commands.CommandTree):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await require_home_guild(interaction, self.client.config)
+
+    async def on_error(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ) -> None:
+        """A command raised: log it and tell the caller (see ``_errors``)."""
+        if isinstance(error, app_commands.CheckFailure):
+            return  # a gate said no and has already replied
+        command = getattr(interaction.command, "qualified_name", None)
+        await report_failure(
+            interaction,
+            f"/{command}" if command else "a command",
+            getattr(error, "original", error),
+        )
 
 
 class FtaBot(commands.Bot):

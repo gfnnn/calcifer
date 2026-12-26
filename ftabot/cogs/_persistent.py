@@ -30,6 +30,7 @@ from collections.abc import Awaitable, Callable
 
 import discord
 
+from ._errors import report_failure
 from ._guards import require_home_guild
 
 PREFIX = "calcifer"
@@ -74,7 +75,10 @@ async def dispatch(interaction: discord.Interaction, namespace: str, action: str
             "That button is no longer in use.", ephemeral=True
         )
         return
-    await fn(interaction, *args)
+    try:
+        await fn(interaction, *args)
+    except Exception as exc:  # noqa: BLE001 - a click must always get an answer
+        await report_failure(interaction, f"button {namespace}:{action}", exc)
 
 
 class ActionButton(
