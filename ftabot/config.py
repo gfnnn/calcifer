@@ -238,6 +238,11 @@ class Config:
     # The posting guardrail refuses to send anything to these, in every mode.
     game_linked_channel_ids: tuple[str, ...] = ()
 
+    # A daily copy of the database into ``backups/`` next to it (the newest 14
+    # are kept). On by default: the file holds links, notes and the journey log,
+    # which no API can rebuild.
+    backups_enabled: bool = True
+
     # Numeric settings that were set but could not be read as a number. The
     # value falls back to its default (or None), so record the name for the
     # deploy preflight instead of failing silently.
@@ -536,5 +541,6 @@ class Config:
                 )
             ),
             game_linked_channel_ids=_str_list("GAME_LINKED_CHANNEL_IDS"),
+            backups_enabled=_bool("BACKUPS_ENABLED", True),
             unparsed_env=tuple(unparsed),
         )

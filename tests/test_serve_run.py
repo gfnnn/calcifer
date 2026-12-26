@@ -73,6 +73,7 @@ def _patch_common(monkeypatch, *, sources):
     monkeypatch.setattr(serve, "_periodic_sync", _forever)
     monkeypatch.setattr(serve, "_journey_retention_loop", _forever)
     monkeypatch.setattr(serve, "_journey_nudge_loop", _forever)
+    monkeypatch.setattr(serve, "_backup_loop", _forever)
     monkeypatch.setattr(serve.asyncio, "create_task", _spy)
     return created, captured
 
@@ -102,7 +103,7 @@ async def test_run_launches_every_task_when_fully_configured(tmp_path, monkeypat
 
     assert set(created) == {
         "ingest", "bot", "webhook-sender", "feeds", "digest", "boards", "scores", "sync",
-        "journey-retention", "journey-nudge",
+        "journey-retention", "journey-nudge", "backup",
     }
     assert captured["ingest"].bot is not None  # bot exposed to /healthz
 
@@ -113,7 +114,7 @@ async def test_run_ingest_only_when_no_token_or_sync(tmp_path, monkeypatch):
 
     await serve._run(cfg)
 
-    assert created == ["ingest"]  # no bot, no loops, no sync
+    assert created == ["ingest", "backup"]  # no bot, no loops, no sync
     assert captured["ingest"].bot is None
 
 
@@ -134,7 +135,7 @@ async def test_run_bot_without_optional_loops(tmp_path, monkeypatch):
 
     await serve._run(cfg)
 
-    assert set(created) == {"ingest", "bot", "webhook-sender"}
+    assert set(created) == {"ingest", "bot", "webhook-sender", "backup"}
 
 
 def test_main_builds_config_and_runs(monkeypatch, tmp_path):
@@ -150,3 +151,13 @@ def test_main_builds_config_and_runs(monkeypatch, tmp_path):
     monkeypatch.setattr(serve.asyncio, "run", _fake_run)
     serve.main()
     assert seen["ran"] is True
+
+
+async def test_run_backs_up_daily_unless_switched_off(tmp_path, monkeypatch):
+    created, _ = _patch_common(monkeypatch, sources=[])
+    await serve._run(_cfg(tmp_path))
+    assert "backup" in created
+
+    created, _ = _patch_common(monkeypatch, sources=[])
+    await serve._run(_cfg(tmp_path, backups_enabled=False))
+    assert "backup" not in created

@@ -489,7 +489,16 @@ live with `/posting`, `/board` and `/feed`):
 
 ## Backups and updates
 
-**Backups (Guides A and C).** Everything is in one file, `data/ftabot.db`, next
+**Automatic, on every host.** The running bot takes one consistent copy of the
+database a day into a `backups/` folder next to it (`/data/backups` in the
+container, so `data/backups/` on a Docker host and the volume on Railway, Fly
+or Render) and keeps the newest 14. Nothing to set up; `BACKUPS_ENABLED=0`
+turns it off. These copies protect against a bad sync, a mistaken command or a
+corrupt file. They sit on the same disk as the database, so they do **not**
+protect against losing the disk or the volume: copy one off the machine now and
+then (below).
+
+**By hand (Guides A and C).** Everything is in one file, `data/ftabot.db`, next
 to `docker-compose.yml`. Take a safe copy while the bot is running:
 
 ```bash
@@ -497,7 +506,8 @@ docker compose exec -u app calcifer python -m scripts.backup_db --dest /data/bac
 ```
 
 Copies land in `data/backups/` and the newest 14 are kept. On a VM set up with
-`deploy/vm/setup.sh` this already runs nightly at 04:15 (`crontab -l` shows it;
+`deploy/vm/setup.sh` this also runs nightly at 04:15 (the bot then sees a copy
+from today and skips its own) (`crontab -l` shows it;
 output goes to `~/calcifer-backup.log`). Elsewhere, run `crontab -e` and add (adjust
 the path):
 

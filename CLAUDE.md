@@ -264,7 +264,8 @@ Key flow and layering:
   `/board`+`/page` cogs build their `PostGate` from this, so a `/posting mode`
   change applies on the next post. Loop-launch toggles stay env-only.
 - **`serve.py`** — all-in-one host entry point: runs the bot, the periodic sync,
-  the feed/board/score/digest loops and the ingest listener as asyncio tasks on
+  the feed/board/score/digest loops, the daily database backup (`backup.py`,
+  `BACKUPS_ENABLED`) and the ingest listener as asyncio tasks on
   one loop. A long-running
   task dying brings the process down so the host restarts cleanly; one-shot setup
   tasks finishing does not.

@@ -132,3 +132,10 @@ def test_an_unreadable_decimal_is_reported_like_an_unreadable_integer(monkeypatc
     c = Config.from_env()
     assert c.prog_alert_threshold == 30.0
     assert "PROG_ALERT_THRESHOLD" in c.unparsed_env
+
+
+def test_backups_are_on_by_default_and_can_be_switched_off(monkeypatch):
+    monkeypatch.delenv("BACKUPS_ENABLED", raising=False)
+    assert Config.from_env().backups_enabled is True
+    monkeypatch.setenv("BACKUPS_ENABLED", "0")
+    assert Config.from_env().backups_enabled is False
