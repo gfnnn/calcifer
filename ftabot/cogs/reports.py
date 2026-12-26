@@ -87,6 +87,10 @@ class ReportsCog(commands.Cog):
     async def raidcheck(
         self, interaction: discord.Interaction, team: str | None = None
     ) -> None:
+        if not await require_team_member(
+            self.bot.db, interaction, action="see the readiness board"
+        ):
+            return
         await interaction.response.defer(thinking=True)
         r = await views.raid_board(self.bot.db, self.cfg, team=team)
         if not r["rows"]:

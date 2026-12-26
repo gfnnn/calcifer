@@ -22,8 +22,20 @@ from .test_cogs import _Bot, _cfg, _Interaction, _Perms, _seed, _team_caller
 # --- reports cog: populated render paths -------------------------------------
 
 
+async def test_raidcheck_is_refused_off_the_team_roster(db):
+    # Readiness and attendance are team data, gated like /loot and /wishlist.
+    await _seed(db)
+    cog = ReportsCog(_Bot(db, _cfg()))
+    it = _Interaction()
+    await ReportsCog.raidcheck.callback(cog, it, team=None)
+    assert it.response.ephemeral is True
+    assert "team roster" in it.response.content
+    assert it.followup.sent is False
+
+
 async def test_raidcheck_renders_board(db):
     await _seed(db)
+    await _team_caller(db)
     cog = ReportsCog(_Bot(db, _cfg()))
     it = _Interaction()
     await ReportsCog.raidcheck.callback(cog, it, team=None)
@@ -36,6 +48,7 @@ async def test_raidcheck_renders_board(db):
 
 async def test_raidcheck_with_unknown_team_is_empty(db):
     await _seed(db)
+    await _team_caller(db)
     cog = ReportsCog(_Bot(db, _cfg()))
     it = _Interaction()
     await ReportsCog.raidcheck.callback(cog, it, team="Nonexistent")
