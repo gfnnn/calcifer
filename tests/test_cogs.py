@@ -44,6 +44,10 @@ class _Response:
     async def defer(self, *, thinking=False, **kw):
         self.deferred = True
 
+    def is_done(self):
+        """Like discord.py: True once the interaction has been answered."""
+        return self.sent or self.deferred or getattr(self, "edited", None) is not None
+
 
 class _Followup:
     def __init__(self):
@@ -91,6 +95,12 @@ class _Interaction:
         self.permissions = perms or _Perms()
         self.response = _Response()
         self.followup = _Followup()
+        self.original_edit = None
+
+    async def edit_original_response(self, *, embed=None, view=None, **kw):
+        """Edits the message a deferred component click came from."""
+        self.original_edit = (embed, view)
+        self.original_allowed_mentions = kw.get("allowed_mentions")
 
 
 class _Bot:

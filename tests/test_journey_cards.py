@@ -541,7 +541,7 @@ async def test_set_ashes_applies_the_role_logs_and_is_idempotent(db):
     assert member.reasons == ["Placed by 900 via Calcifer"]
     event = (await db.journey_events(type="placed"))[0]
     assert event["actor_id"] == "900" and event["data"] == {"role": "Ashes"}
-    embed, view = it.response.edited
+    embed, view = it.original_edit  # the click is acknowledged, then edited
     assert "Placed: **Ashes** by <@900>" in _field(embed, "Status")
     assert [c.item.disabled for c in view.children] == [False, True, False]
 
@@ -554,6 +554,27 @@ async def test_set_ashes_applies_the_role_logs_and_is_idempotent(db):
     assert [e["data"]["role"] for e in await db.journey_events(type="placed")] == [
         "Ashes", "Visitor",
     ]
+
+
+async def test_a_placement_click_is_acknowledged_before_discord_is_asked(db):
+    # Discord gives a click three seconds. The role change is a slow API call,
+    # so the click is acknowledged first; otherwise a slow Discord shows
+    # "This interaction failed" on a placement that actually worked.
+    cog, guild, member = await _ready(db)
+    it = _click(guild, _staff(guild), message_id="msg1")
+    acked: list[bool] = []
+    real_add = member.add_roles
+
+    async def _add(*roles, reason=None):
+        acked.append(it.response.is_done())
+        await real_add(*roles, reason=reason)
+
+    member.add_roles = _add
+    await _press("place", it, NEWBIE, "Ashes")
+
+    assert acked == [True]
+    embed, _view = it.original_edit
+    assert "Placed: **Ashes** by <@900>" in _field(embed, "Status")
 
 
 async def test_buttons_refuse_non_staff(db):
@@ -586,7 +607,8 @@ async def test_placement_problems_are_explained_and_not_logged(db):
     guild.deny = True
     denied = _click(guild, _staff(guild), message_id="msg1")
     await _press("place", denied, NEWBIE, "Ashes")
-    assert "Manage Roles" in denied.response.content
+    # Discord refused after the click was acknowledged: a private follow-up.
+    assert "Manage Roles" in denied.followup.content and denied.followup.ephemeral
     assert await db.journey_events(type="placed") == []
 
     stranger = _click(guild, _staff(guild), message_id="msg1")
