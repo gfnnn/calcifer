@@ -70,3 +70,19 @@ async def test_buttons_are_refused_outside_the_home_server():
         assert calls == [("1",)]
     finally:
         del _persistent.HANDLERS[("hometest", "go")]
+
+
+async def test_autocomplete_outside_home_is_refused_without_a_reply(tmp_path):
+    # An autocomplete interaction cannot be answered with a message, so the
+    # refusal there is silent (trying to send one raises inside discord.py).
+    import discord
+
+    cfg = Config(discord_guild_id=HOME, database_path=str(tmp_path / "b.db"))
+    bot = FtaBot(cfg)
+    try:
+        typing = _it(ELSEWHERE, config=cfg)
+        typing.type = discord.InteractionType.autocomplete
+        assert await bot.tree.interaction_check(typing) is False
+        assert typing.response.sent is False
+    finally:
+        await bot.close()

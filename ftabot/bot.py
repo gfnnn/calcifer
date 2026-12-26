@@ -13,7 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .cogs._errors import report_failure
-from .cogs._guards import require_home_guild
+from .cogs._guards import in_home_guild, require_home_guild
 from .config import Config
 from .db import Database
 
@@ -29,7 +29,11 @@ class HomeGuildTree(app_commands.CommandTree):
     """
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return await require_home_guild(interaction, self.client.config)
+        config = self.client.config
+        if getattr(interaction, "type", None) is discord.InteractionType.autocomplete:
+            # Autocomplete cannot be answered with a message: refuse silently.
+            return in_home_guild(interaction, config)
+        return await require_home_guild(interaction, config)
 
     async def on_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError
