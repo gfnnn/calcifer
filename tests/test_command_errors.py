@@ -62,3 +62,35 @@ async def test_a_crashing_button_is_logged_and_answered_privately(caplog):
         assert "errtest:go" in caplog.text and "button boom" in caplog.text
     finally:
         del _persistent.HANDLERS[("errtest", "go")]
+
+
+async def test_a_refused_check_is_not_reported_as_a_crash(tmp_path, caplog):
+    # A gate that said no has already replied; it is not a failure to log.
+    bot = FtaBot(Config(database_path=str(tmp_path / "b.db")))
+    try:
+        it = _failed()
+        with caplog.at_level(logging.ERROR, logger="ftabot"):
+            await bot.tree.on_error(it, app_commands.CheckFailure("no"))
+        assert it.response.sent is False and caplog.text == ""
+    finally:
+        await bot.close()
+
+
+async def test_an_expired_interaction_still_leaves_the_log_line(caplog):
+    import discord
+
+    from ftabot.cogs._errors import report_failure
+
+    class _Gone(discord.HTTPException):
+        def __init__(self):
+            pass
+
+    it = _failed()
+
+    async def _expired(*a, **kw):
+        raise _Gone()
+
+    it.response.send_message = _expired
+    with caplog.at_level(logging.ERROR, logger="ftabot"):
+        await report_failure(it, "/member", RuntimeError("boom"))  # does not raise
+    assert "/member failed: boom" in caplog.text
