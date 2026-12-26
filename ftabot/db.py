@@ -145,6 +145,16 @@ class Database:
         row = await cur.fetchone()
         return self._row_to_member(row) if row else None
 
+    async def members_named(self, name: str, region: str) -> list[Member]:
+        """Every character called ``name`` in ``region``, on any realm."""
+        cur = await self.conn.execute(
+            """SELECT * FROM members
+               WHERE lower(character_name) = lower(?) AND lower(region) = lower(?)
+               ORDER BY realm_slug""",
+            (name, region),
+        )
+        return [self._row_to_member(row) for row in await cur.fetchall()]
+
     async def get_member_by_id(self, member_id: int) -> Member | None:
         cur = await self.conn.execute(
             "SELECT * FROM members WHERE id = ?", (member_id,)

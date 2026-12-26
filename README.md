@@ -98,7 +98,7 @@ switch to the richer WoW Audit data set.
 
 | Command | Description |
 | --- | --- |
-| `/member <name> [realm]` | Full profile card for a character (role icons, class/spec, rank name, the season's raids; level for sub-cap characters, M+ score at cap). |
+| `/member <name> [realm]` | Full profile card for a character, found by name on any realm (`realm` is only needed when two characters share a name) (role icons, class/spec, rank name, the season's raids; level for sub-cap characters, M+ score at cap). |
 | `/roster` | The team's sign-up roster for the next raid, grouped confirmed / benched / absent (from WoW Audit). |
 | `/whois <@user>` | Characters linked to a Discord user. |
 | `/me` | Your own team characters at a glance (ilvl / M+ / vault / wishlist). *Team roster only.* |

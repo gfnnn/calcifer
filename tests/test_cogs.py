@@ -698,3 +698,87 @@ async def test_sync_command_passes_force_to_the_prune_guard(db, monkeypatch):
     await AdminCog.sync.callback(cog, it, prune=True, force=True)
 
     assert seen == {"prune": True, "force_prune": True}
+
+
+# --- finding a character without knowing its realm ----------------------------
+#
+# Most of the guild is not on the guild's own realm (the live roster has about
+# a fifth on Hellfire), so a command that only looks on the guild realm cannot
+# find most characters unless the caller knows and types the realm slug.
+
+
+async def _cross_realm(db):
+    """Cowbear lives on Terokkar; there is an Ember on two realms."""
+    cow = await db.upsert_synced(Member("Cowbear", realm_slug="terokkar", role="TANK"))
+    await db.set_raid_team(cow, "Cinder")
+    await db.upsert_synced(Member("Ember", realm_slug="hellfire"))
+    await db.upsert_synced(Member("Ember", realm_slug="arathor"))
+    return cow
+
+
+async def test_member_finds_a_character_on_another_realm_by_name(db):
+    await _cross_realm(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    it = _Interaction()
+    await MembersCog.member.callback(cog, it, "cowbear")
+    assert isinstance(it.response.embed, discord.Embed)
+    assert "Cowbear" in it.response.embed.title
+
+
+async def test_member_asks_which_realm_when_two_characters_share_a_name(db):
+    await _cross_realm(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    it = _Interaction()
+    await MembersCog.member.callback(cog, it, "Ember")
+    assert it.response.embed is None and it.response.ephemeral is True
+    assert "arathor" in it.response.content and "hellfire" in it.response.content
+    assert "realm" in it.response.content
+
+    picked = _Interaction()
+    await MembersCog.member.callback(cog, picked, "Ember", realm="arathor")
+    assert isinstance(picked.response.embed, discord.Embed)
+
+
+async def test_member_with_a_realm_still_looks_only_there(db):
+    await _cross_realm(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    it = _Interaction()
+    await MembersCog.member.callback(cog, it, "Cowbear", realm="hellfire")
+    assert it.response.ephemeral is True
+    assert "No member named **Cowbear** on **hellfire**" in it.response.content
+
+
+async def test_officer_commands_reach_a_character_on_another_realm(db):
+    cow = await _cross_realm(db)
+    cog = AdminCog(_Bot(db, _cfg()))
+    officer = dict(perms=_Perms(manage_guild=True))
+
+    await AdminCog.note.callback(cog, _Interaction(**officer), "Cowbear", text="main tank")
+    await AdminCog.setofficer.callback(cog, _Interaction(**officer), "Cowbear", role="Loot")
+    ambiguous = _Interaction(**officer)
+    await AdminCog.note.callback(cog, ambiguous, "Ember", text="which one?")
+
+    stored = await db.get_member_by_id(cow)
+    assert (stored.notes, stored.officer_role) == ("main tank", "Loot")
+    # Two Embers: nothing is written to either until the officer says which.
+    assert ambiguous.response.ephemeral is True and "realm" in ambiguous.response.content
+    assert [m.notes for m in await db.search_members(name="Ember")] == [None, None]
+
+
+async def test_loot_and_wishlist_find_a_team_player_on_another_realm(db):
+    await _cross_realm(db)
+    await _team_caller_for(db, "Cowbear", "terokkar")
+    cog = ReportsCog(_Bot(db, _cfg()))
+
+    loot = _Interaction()
+    await ReportsCog.loot.callback(cog, loot, player="Cowbear")
+    assert "isn't on the team roster" not in (loot.followup.content or "")
+
+    wishlist = _Interaction()
+    await ReportsCog.wishlist.callback(cog, wishlist, "Cowbear")
+    assert "isn't on the team roster" not in (wishlist.followup.content or "")
+
+
+async def _team_caller_for(db, name, realm, user_id=42):
+    m = await db.get_member(name, realm, "eu")
+    await db.set_discord_link(m.id, str(user_id))

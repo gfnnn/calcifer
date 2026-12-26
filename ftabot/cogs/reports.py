@@ -12,6 +12,7 @@ from .. import views
 from ..models import DEFAULT_EMBED_COLOR
 from ..ui import TITLE_LIMIT, clip
 from ._guards import require_gm, require_team_member
+from ._lookup import find_character
 
 if TYPE_CHECKING:
     from ..bot import FtaBot
@@ -126,8 +127,8 @@ class ReportsCog(commands.Cog):
             return
         await interaction.response.defer(thinking=True)
         if player:
-            target = await self.bot.db.get_member(
-                player, self.cfg.guild_realm, self.cfg.guild_region
+            target, _ = await find_character(
+                self.bot.db, self.cfg, player, prefer=lambda m: bool(m.effective_team)
             )
             if target is None or not target.effective_team:
                 await interaction.followup.send(
@@ -177,8 +178,8 @@ class ReportsCog(commands.Cog):
         ):
             return
         await interaction.response.defer(thinking=True)
-        target = await self.bot.db.get_member(
-            player, self.cfg.guild_realm, self.cfg.guild_region
+        target, _ = await find_character(
+            self.bot.db, self.cfg, player, prefer=lambda m: bool(m.raid_team)
         )
         if target is None or not target.raid_team:
             await interaction.followup.send(
