@@ -238,6 +238,11 @@ class Config:
     # The posting guardrail refuses to send anything to these, in every mode.
     game_linked_channel_ids: tuple[str, ...] = ()
 
+    # A daily copy of the database into ``backups/`` next to it (the newest 14
+    # are kept). On by default: the file holds links, notes and the journey log,
+    # which no API can rebuild.
+    backups_enabled: bool = True
+
     # Numeric settings that were set but could not be read as a number. The
     # value falls back to its default (or None), so record the name for the
     # deploy preflight instead of failing silently.
@@ -352,7 +357,15 @@ class Config:
             try:
                 return float(raw)
             except ValueError:
+                if name not in unparsed:
+                    unparsed.append(name)
                 return None
+
+        def _int_or(name: str, default: int) -> int:
+            """An integer setting where 0 is a real value: only *unset* (or
+            unreadable) falls back to the default, unlike ``_int(name) or d``."""
+            value = _int(name)
+            return default if value is None else value
 
         def _str_list(name: str) -> tuple[str, ...]:
             raw = _clean(os.environ.get(name))
@@ -399,7 +412,7 @@ class Config:
             guild_name=_clean(os.environ.get("GUILD_NAME")) or "From the Ashes",
             guild_realm=_clean(os.environ.get("GUILD_REALM")) or "hellfire",
             guild_region=(_clean(os.environ.get("GUILD_REGION")) or "eu").lower(),
-            officer_rank_max=_int("OFFICER_RANK_MAX") or 2,
+            officer_rank_max=_int_or("OFFICER_RANK_MAX", 2),
             activity_window_days=_int("ACTIVITY_WINDOW_DAYS") or 14,
             enrich_max_age_hours=(
                 _int("ENRICH_MAX_AGE_HOURS")
@@ -458,7 +471,7 @@ class Config:
                 or "https://news.blizzard.com/en-us/world-of-warcraft/rss"
             ),
             mplus_feed_enabled=_bool("MPLUS_FEED_ENABLED", False),
-            mplus_alert_min_level=_int("MPLUS_ALERT_MIN_LEVEL") or 18,
+            mplus_alert_min_level=_int_or("MPLUS_ALERT_MIN_LEVEL", 18),
             mplus_feed_member_cap=_int("MPLUS_FEED_MEMBER_CAP") or 40,
             raidhelper_webhook_secret=_clean(os.environ.get("RAIDHELPER_WEBHOOK_SECRET")),
             raidhelper_default_channel_id=_clean(
@@ -528,5 +541,6 @@ class Config:
                 )
             ),
             game_linked_channel_ids=_str_list("GAME_LINKED_CHANNEL_IDS"),
+            backups_enabled=_bool("BACKUPS_ENABLED", True),
             unparsed_env=tuple(unparsed),
         )

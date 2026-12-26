@@ -8,6 +8,7 @@ Each piece turns itself on based on configuration:
                       plus the Raid-Helper webhook and the SavedVariables upload
   * Discord bot    — only if DISCORD_TOKEN is set
   * periodic sync  — only if SYNC_INTERVAL_MINUTES > 0
+  * daily backup   — unless BACKUPS_ENABLED=0
 
 Run with:  python -m ftabot.serve
 """
@@ -274,6 +275,29 @@ async def _journey_nudge_loop(config: Config, bot) -> None:
         await asyncio.sleep(60)
 
 
+async def _backup_loop(config: Config) -> None:
+    """Keep one consistent copy of the database per day, next to the database.
+
+    Checked hourly, and "due" is read from the newest copy's name instead of a
+    timer, so a restart neither skips a day nor takes a second copy.
+    """
+    from . import backup as backups
+
+    dest = backups.backup_dir(config.database_path)
+    await asyncio.sleep(120)  # stay out of the way of startup
+    while True:
+        try:
+            if backups.backup_due(dest):
+                # sqlite3's backup blocks, so it runs off the event loop.
+                target = await asyncio.to_thread(
+                    backups.backup, config.database_path, dest
+                )
+                log.info("backup: wrote %s", target.name)
+        except Exception as exc:  # noqa: BLE001 - keep the loop alive
+            log.warning("backup failed: %s", exc)
+        await asyncio.sleep(3600)
+
+
 async def _periodic_sync(config: Config) -> None:
     """Refresh the roster on an interval, each run on its own connection."""
     interval = config.sync_interval_minutes * 60
@@ -403,6 +427,11 @@ async def _run(config: Config) -> None:
             log.info("journey nudge daily at %s UK time", config.journey_nudge_time)
     else:
         log.info("DISCORD_TOKEN not set — running ingest (+ sync) only")
+
+    # Daily database backup (on unless BACKUPS_ENABLED=0).
+    if config.backups_enabled:
+        tasks.append(asyncio.create_task(_backup_loop(config), name="backup"))
+        log.info("daily database backup on")
 
     # Periodic sync (optional).
     if config.sync_interval_minutes > 0:

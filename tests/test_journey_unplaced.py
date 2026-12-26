@@ -203,12 +203,14 @@ async def test_list_button_places_logs_and_redraws_the_list(db):
     assert (event["discord_id"], event["actor_id"], event["data"]) == (
         "1", "900", {"role": "Ashes"},
     )
-    # The list redraws in place: member 1 is gone, everyone moves up.
-    embed, view = it.response.edited
+    # The click was acknowledged before the role change, so the list redraws
+    # in place as an edit of its message: member 1 is gone, everyone moves up.
+    assert it.response.deferred is True
+    embed, view = it.original_edit
     assert "<@1>" not in embed.description.split("\n")[0]
     assert embed.description.startswith("` 1` <@2>")
     assert "11 without a rank" in embed.footer.text
-    assert not it.response.allowed_mentions.users
+    assert not it.original_allowed_mentions.users
 
 
 async def test_list_button_obeys_the_same_guards(db):

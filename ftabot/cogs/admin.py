@@ -10,6 +10,7 @@ from discord.ext import commands
 
 from ..sync import sync_guild
 from ._guards import _is_admin, require_admin
+from ._lookup import find_character
 
 if TYPE_CHECKING:
     from ..bot import FtaBot
@@ -30,21 +31,26 @@ class AdminCog(commands.Cog):
         return await require_admin(interaction, self.cfg.admin_role_name)
 
     @app_commands.command(name="sync", description="Refresh the roster from Raider.IO (+ Blizzard/WCL).")
-    @app_commands.describe(prune="Remove characters no longer in the guild (default: yes)")
+    @app_commands.describe(
+        prune="Remove characters no longer in the guild (default: yes)",
+        force="Remove them even when a large share of the roster is missing (default: no)",
+    )
     async def sync(
-        self, interaction: discord.Interaction, prune: bool = True
+        self, interaction: discord.Interaction, prune: bool = True, force: bool = False
     ) -> None:
         if not await self._ensure_admin(interaction):
             return
         await interaction.response.defer(thinking=True)
-        result = await sync_guild(self.bot.db, self.cfg, prune=prune)
+        result = await sync_guild(
+            self.bot.db, self.cfg, prune=prune, force_prune=force
+        )
         await interaction.followup.send(result.summary())
 
     @app_commands.command(name="link", description="Link a character to a Discord user.")
     @app_commands.describe(
         name="Character name",
         user="Discord user to link (omit to unlink)",
-        realm="Realm slug (defaults to the guild realm)",
+        realm="Realm slug (only needed when two characters share the name)",
     )
     async def link(
         self,
@@ -55,12 +61,8 @@ class AdminCog(commands.Cog):
     ) -> None:
         if not await self._ensure_admin(interaction):
             return
-        realm = realm or self.cfg.guild_realm
-        m = await self.bot.db.get_member(name, realm, self.cfg.guild_region)
-        if m is None or m.id is None:
-            await interaction.response.send_message(
-                f"No member named **{name}** on **{realm}**.", ephemeral=True
-            )
+        m = await self._lookup(interaction, name, realm)
+        if m is None:
             return
         await self.bot.db.set_discord_link(m.id, str(user.id) if user else None)
         if self.cfg.journey_enabled:
@@ -96,12 +98,8 @@ class AdminCog(commands.Cog):
     ) -> None:
         if not await self._ensure_admin(interaction):
             return
-        realm = realm or self.cfg.guild_realm
-        alt_m = await self.bot.db.get_member(alt, realm, self.cfg.guild_region)
-        if alt_m is None or alt_m.id is None:
-            await interaction.response.send_message(
-                f"No member named **{alt}** on **{realm}**.", ephemeral=True
-            )
+        alt_m = await self._lookup(interaction, alt, realm)
+        if alt_m is None:
             return
 
         if main is None:
@@ -113,11 +111,8 @@ class AdminCog(commands.Cog):
             )
             return
 
-        main_m = await self.bot.db.get_member(main, realm, self.cfg.guild_region)
-        if main_m is None or main_m.id is None:
-            await interaction.response.send_message(
-                f"No main named **{main}** on **{realm}**.", ephemeral=True
-            )
+        main_m = await self._lookup(interaction, main, realm, what="main")
+        if main_m is None:
             return
         if main_m.id == alt_m.id:
             await interaction.response.send_message(
@@ -145,12 +140,8 @@ class AdminCog(commands.Cog):
     ) -> None:
         if not await self._ensure_admin(interaction):
             return
-        realm = realm or self.cfg.guild_realm
-        m = await self.bot.db.get_member(name, realm, self.cfg.guild_region)
-        if m is None or m.id is None:
-            await interaction.response.send_message(
-                f"No member named **{name}** on **{realm}**.", ephemeral=True
-            )
+        m = await self._lookup(interaction, name, realm)
+        if m is None:
             return
         await self.bot.db.set_note(m.id, text)
         verb = "set" if text else "cleared"
@@ -208,14 +199,17 @@ class AdminCog(commands.Cog):
         )
         await interaction.response.send_message(msg)
 
-    async def _lookup(self, interaction, name: str, realm: str | None):
-        realm = realm or self.cfg.guild_realm
-        m = await self.bot.db.get_member(name, realm, self.cfg.guild_region)
-        if m is None or m.id is None:
+    async def _lookup(
+        self, interaction, name: str, realm: str | None, *, what: str = "member"
+    ):
+        """The character an officer command names, on any realm; replies
+        (ephemeral) and returns ``None`` when there is none or more than one."""
+        m, problem = await find_character(self.bot.db, self.cfg, name, realm)
+        if m is None:
             await interaction.response.send_message(
-                f"No member named **{name}** on **{realm}**.", ephemeral=True
+                problem.replace("No member named", f"No {what} named", 1),
+                ephemeral=True,
             )
-            return None
         return m
 
 

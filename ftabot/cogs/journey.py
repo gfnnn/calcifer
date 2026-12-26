@@ -154,16 +154,26 @@ class FrontDoorMessenger:
         return True
 
 
-async def set_rank_role(member, role_name: str, config, *, reason: str) -> None:
-    """Give ``member`` the rank role ``role_name``, swapping out any other
-    placement role they hold. Every role touched must be on the allow-list
-    (``journey.check_role_allowed``): anything else raises before Discord is
-    asked, whatever the bot's role position would permit."""
+def resolve_rank_role(member, role_name: str, config):
+    """The server role ``role_name`` names, checked against the allow-list.
+
+    Local only (the cached role list, no Discord call), so a click can be
+    refused at once: ``RoleNotAllowed`` off the list, ``RoleMissing`` when the
+    server has no such role."""
     journey.check_role_allowed(role_name, config)
     wanted = role_name.casefold()
     role = next((r for r in member.guild.roles if r.name.casefold() == wanted), None)
     if role is None:
         raise RoleMissing(role_name)
+    return role
+
+
+async def set_rank_role(member, role_name: str, config, *, reason: str) -> None:
+    """Give ``member`` the rank role ``role_name``, swapping out any other
+    placement role they hold. Every role touched must be on the allow-list
+    (``journey.check_role_allowed``): anything else raises before Discord is
+    asked, whatever the bot's role position would permit."""
+    role = resolve_rank_role(member, role_name, config)
     placement = {r.casefold() for r in config.journey_placement_roles}
     swap_out = [
         r for r in member.roles if r.name.casefold() in placement and r.id != role.id
@@ -273,8 +283,29 @@ class JourneyCog(commands.Cog):
 
     @staticmethod
     async def _reply(interaction, text: str) -> None:
+        """A private note to whoever clicked: the first answer to the click,
+        or a follow-up when it has already been acknowledged."""
+        if interaction.response.is_done():
+            await interaction.followup.send(
+                text, ephemeral=True, allowed_mentions=_NO_PINGS
+            )
+            return
         await interaction.response.send_message(
             text, ephemeral=True, allowed_mentions=_NO_PINGS
+        )
+
+    @staticmethod
+    async def _redraw(interaction, payload: CardPayload) -> None:
+        """Re-render the message a button sits on, whether or not the click
+        has already been acknowledged."""
+        view = to_view(payload.buttons)
+        if interaction.response.is_done():
+            await interaction.edit_original_response(
+                embed=payload.embed, view=view, allowed_mentions=_NO_PINGS
+            )
+            return
+        await interaction.response.edit_message(
+            embed=payload.embed, view=view, allowed_mentions=_NO_PINGS
         )
 
     def _member(self, interaction, discord_id: str):
@@ -307,11 +338,7 @@ class JourneyCog(commands.Cog):
         message = getattr(interaction, "message", None)
         on_card = bool(card and message and str(message.id) == card["message_id"])
         if on_card:
-            payload = await self.build_card(discord_id, member)
-            await interaction.response.edit_message(
-                embed=payload.embed, view=to_view(payload.buttons),
-                allowed_mentions=_NO_PINGS,
-            )
+            await self._redraw(interaction, await self.build_card(discord_id, member))
             return
         await self._reply(interaction, note)
         await self._quietly(self.refresh_card(discord_id, member), "card refresh")
@@ -346,10 +373,10 @@ class JourneyCog(commands.Cog):
             return None
         _, member = found
         actor = str(interaction.user.id)
+        # Everything that can be refused without asking Discord is refused
+        # first, as the direct answer to the click.
         try:
-            await set_rank_role(
-                member, role, self.config, reason=f"Placed by {actor} via Calcifer"
-            )
+            resolve_rank_role(member, role, self.config)
         except journey.RoleNotAllowed:
             await self._reply(
                 interaction,
@@ -359,6 +386,14 @@ class JourneyCog(commands.Cog):
         except RoleMissing:
             await self._reply(interaction, f"This server has no role called **{role}**.")
             return None
+        # The role change is a Discord API call and can be slow. A click must
+        # be answered within three seconds, so acknowledge it now; the result
+        # then arrives as an edit of the message (or a private follow-up).
+        await interaction.response.defer()
+        try:
+            await set_rank_role(
+                member, role, self.config, reason=f"Placed by {actor} via Calcifer"
+            )
         except discord.Forbidden:
             await self._reply(
                 interaction,
@@ -430,10 +465,8 @@ class JourneyCog(commands.Cog):
         member = await self._place(interaction, discord_id, role)
         if member is None:
             return
-        payload = await self.unplaced_page(interaction.guild, int(page))
-        await interaction.response.edit_message(
-            embed=payload.embed, view=to_view(payload.buttons),
-            allowed_mentions=_NO_PINGS,
+        await self._redraw(
+            interaction, await self.unplaced_page(interaction.guild, int(page))
         )
         await self._quietly(self.refresh_card(discord_id, member), "card refresh")
 
@@ -489,6 +522,19 @@ class JourneyCog(commands.Cog):
 
     # -- startup ---------------------------------------------------------------
 
+    @staticmethod
+    async def _members_loaded(guild) -> bool:
+        """True once ``guild.members`` is the whole server. discord.py fires
+        ``on_ready`` even when loading the member list timed out, so ask for
+        the rest here and report whether it arrived."""
+        if getattr(guild, "chunked", True):
+            return True
+        try:
+            await guild.chunk()
+        except (discord.DiscordException, asyncio.TimeoutError):
+            return False
+        return bool(getattr(guild, "chunked", True))
+
     @commands.Cog.listener()
     async def on_ready(self) -> None:
         guild = self._home_guild()
@@ -496,6 +542,14 @@ class JourneyCog(commands.Cog):
             log.warning("journey: no home server found (set DISCORD_GUILD_ID)")
             return
         await self.invites.refresh(guild)
+        if not await self._members_loaded(guild):
+            # A partial list would log everyone missing from it as having left
+            # (and as re-joined later). Wait for the next ready instead.
+            log.warning(
+                "journey: the member list has not finished loading, so the "
+                "startup reconcile is skipped until the next ready"
+            )
+            return
         present = [
             journey.Present(
                 discord_id=str(m.id),

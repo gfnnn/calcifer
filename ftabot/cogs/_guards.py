@@ -8,6 +8,10 @@ through the same helpers without importing from a sibling cog. Three tiers:
   admin *role* does not qualify); used for the living boards.
 * :func:`require_gm` — the GM alone.
 
+:func:`require_home_guild` sits in front of all of them (it is applied to every
+slash command by the bot's command tree and to every button by
+``_persistent.dispatch``), so no gate is ever evaluated outside the home server.
+
 plus :func:`require_team_member`, the team-chemistry-roster gate used by the
 member-facing data commands, and :func:`require_staff`, the welcome-team gate
 (Flamekeeper / Officer / GM) on the onboarding journey's buttons and commands.
@@ -22,6 +26,33 @@ import discord
 if TYPE_CHECKING:
     from ..config import Config
     from ..db import Database
+
+
+OUTSIDE_HOME = "I only work in my home server."
+
+
+def in_home_guild(interaction: discord.Interaction, config: "Config") -> bool:
+    """True when the interaction comes from the one server Calcifer serves.
+
+    The database is a single guild's data and the officer gates trust the
+    *Manage Server* permission, which anyone holds in a server of their own.
+    So nothing is served elsewhere: home is ``DISCORD_GUILD_ID`` when set
+    (a DM or any other server is refused), and otherwise the only server the
+    bot is in (refused everywhere once it has been added to a second one).
+    """
+    home = config.discord_guild_id
+    if home is not None:
+        return getattr(interaction, "guild_id", None) == home
+    guilds = getattr(getattr(interaction, "client", None), "guilds", None) or ()
+    return len(guilds) <= 1
+
+
+async def require_home_guild(interaction: discord.Interaction, config: "Config") -> bool:
+    """True in the home server; otherwise reply (ephemeral) and False."""
+    if in_home_guild(interaction, config):
+        return True
+    await interaction.response.send_message(OUTSIDE_HOME, ephemeral=True)
+    return False
 
 
 def _is_admin(interaction: discord.Interaction, role_name: str) -> bool:

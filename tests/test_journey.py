@@ -8,6 +8,7 @@ a real temp-file SQLite database and no gateway.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -520,3 +521,48 @@ async def test_member_update_logs_role_diffs_and_renames_only(db):
     # Something else changed (an avatar, say): nothing is logged.
     await cog.on_member_update(after, after)
     assert len(await db.journey_events(type="roles_changed")) == 1
+
+
+# --- startup reconcile needs the whole member list -----------------------------
+
+
+async def test_on_ready_with_a_half_loaded_member_list_logs_no_leaves(db, caplog):
+    # discord.py fires on_ready even when the member list did not finish
+    # loading. Reconciling against a partial list would log everyone missing
+    # as having left, then as re-joined on the next reconnect.
+    guild = _Guild(members=[_M(1), _M(2), _M(3)])
+    cog = _cog(db, guild)
+    await cog.on_ready()
+
+    guild.members = [_M(1)]
+    guild.chunked = False
+
+    async def _cannot_chunk():
+        raise asyncio.TimeoutError
+
+    guild.chunk = _cannot_chunk
+    with caplog.at_level(logging.WARNING, logger="ftabot.journey"):
+        await cog.on_ready()
+
+    assert [p["left_at"] for p in await db.people()] == [None, None, None]
+    assert await db.journey_events(type="left") == []
+    assert "member list" in caplog.text
+
+
+async def test_on_ready_loads_the_rest_of_the_member_list_before_reconciling(db):
+    guild = _Guild(members=[_M(1), _M(2)])
+    cog = _cog(db, guild)
+    await cog.on_ready()
+
+    guild.members = [_M(1)]
+    guild.chunked = False
+
+    async def _chunk():
+        guild.members = [_M(1), _M(2), _M(3)]
+        guild.chunked = True
+
+    guild.chunk = _chunk
+    await cog.on_ready()
+
+    people = {p["discord_id"]: p["left_at"] for p in await db.people()}
+    assert people == {"1": None, "2": None, "3": None}  # 3 joined while away

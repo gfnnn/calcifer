@@ -28,6 +28,54 @@ from .services.wowaudit import WowAuditClient
 
 log = logging.getLogger("ftabot.sync")
 
+# The prune guard. A roster fetch can succeed and still be wrong (a truncated
+# response, a stale crawl), and pruning deletes a character together with the
+# officer-entered fields on it. So a single sync refuses to remove more than
+# this share of the stored roster, unless only a handful of rows are involved.
+# Real departures come a few at a time; anything larger needs `force_prune`.
+PRUNE_GUARD_SHARE = 0.2
+PRUNE_GUARD_MIN_ROWS = 5
+
+
+def _key(m: Member) -> tuple[str, str]:
+    """A character's identity inside one region: (name, realm), lowercased.
+
+    A name alone is not unique. Guild members on connected realms can share
+    one, and matching them by name gave one the other's rank, team and stats.
+    """
+    return (m.character_name.lower(), (m.realm_slug or "").lower())
+
+
+class _Roster:
+    """The fetched roster, looked up by (name, realm) with a name-only fallback.
+
+    The sources do not always spell a realm the same way, so an exact
+    (name, realm) match is tried first and a bare name is accepted only when
+    exactly one roster character has it. Two namesakes are never guessed at.
+    """
+
+    def __init__(self, members: list[Member]):
+        self._by_key: dict[tuple[str, str], Member] = {}
+        self._by_name: dict[str, list[Member]] = defaultdict(list)
+        for m in members:
+            self.add(m)
+
+    def add(self, m: Member) -> None:
+        self._by_key[_key(m)] = m
+        self._by_name[m.character_name.lower()].append(m)
+
+    def find(self, name: str, realm: str | None = None) -> Member | None:
+        hit = self._by_key.get((name.lower(), (realm or "").lower()))
+        if hit is not None:
+            return hit
+        same_name = self._by_name.get(name.lower()) or []
+        return same_name[0] if len(same_name) == 1 else None
+
+
+def _prune_blocked(stale: int, stored: int) -> bool:
+    """True when removing ``stale`` of ``stored`` rows looks like a bad fetch."""
+    return stale > max(PRUNE_GUARD_MIN_ROWS, PRUNE_GUARD_SHARE * stored)
+
 
 @dataclass
 class SyncResult:
@@ -75,8 +123,13 @@ async def sync_guild(
     realm: str | None = None,
     region: str | None = None,
     prune: bool = True,
+    force_prune: bool = False,
 ) -> SyncResult:
-    """Run a full roster sync into ``db``. Safe to call repeatedly."""
+    """Run a full roster sync into ``db``. Safe to call repeatedly.
+
+    ``force_prune`` overrides the prune guard (see ``PRUNE_GUARD_SHARE``) for
+    the rare real case of a large share of the guild leaving at once.
+    """
     name = name or config.guild_name
     realm = realm or config.guild_realm
     region = region or config.guild_region
@@ -107,7 +160,7 @@ async def sync_guild(
         except Exception as exc:  # noqa: BLE001 - raid progress is best-effort
             log.warning("Raider.IO guild raid progress skipped: %s", exc)
 
-    by_name: dict[str, Member] = {m.character_name.lower(): m for m in members}
+    roster = _Roster(members)
 
     # 2: WoW Audit overlay — team tag, Great Vault, wishlists, attendance. Also
     #    identifies the raiders so we can prioritise their enrichment. Each fetch
@@ -119,6 +172,7 @@ async def sync_guild(
     roster_state: dict | None = None
     raiders = 0
     raider_names: set[str] = set()
+    raider_keys: set[tuple[str, str]] = set()
     warnings: list[str] = []
     wa_roster_synced = False  # True once /characters fetched OK (gates reconcile)
     if config.wowaudit_enabled:
@@ -174,9 +228,10 @@ async def sync_guild(
             warnings.append(msg)
 
         raiders = len(wa_members)
+        raider_by_name: dict[str, Member] = {}
         for wm in wa_members:
             raider_names.add(wm.character_name.lower())
-            existing = by_name.get(wm.character_name.lower())
+            existing = roster.find(wm.character_name, wm.realm_slug)
             if existing is not None:
                 # wowaudit_team is sync-owned, so upsert_synced persists it; a
                 # manual raid_team (if any) still wins via Member.effective_team.
@@ -185,9 +240,14 @@ async def sync_guild(
                 # A raider not in the Raider.IO guild roster (e.g. cross-realm).
                 wm.wowaudit_team = team
                 members.append(wm)
-                by_name[wm.character_name.lower()] = wm
+                roster.add(wm)
+                existing = wm
+            raider_keys.add(_key(existing))
+            raider_by_name[wm.character_name.lower()] = existing
         for lname, slots in vault.items():
-            m = by_name.get(lname)
+            # The vault report carries names only: it is about the raid team,
+            # so a name resolves to the raider first, then to a unique roster name.
+            m = raider_by_name.get(lname) or roster.find(lname)
             if m is not None:
                 m.vault_slots_filled = slots
 
@@ -195,15 +255,15 @@ async def sync_guild(
     #      are still fresh (so repeat syncs are fast), always enrich raiders, and
     #      cap the rest if configured (the long tail refreshes oldest-first over
     #      successive runs).
-    existing_by_name = {
-        m.character_name.lower(): m for m in await db.all_members()
-    }
+    stored_before = await db.all_members()
+    existing_by_key = {_key(m): m for m in stored_before}
     to_enrich = _select_for_enrichment(
         members,
-        existing_by_name,
-        raider_names,
+        existing_by_key,
+        raider_keys,
         max_age_hours=config.enrich_max_age_hours,
         limit=config.enrich_limit,
+        key=_key,
     )
 
     # 2.6: land brand-new characters right away with their Raider.IO roster
@@ -211,9 +271,7 @@ async def sync_guild(
     #      after every profile is enriched (that takes tens of minutes for a big
     #      guild). Existing rows are left alone here so an interrupted run never
     #      marks a stale row as freshly enriched.
-    new_members = [
-        m for m in members if m.character_name.lower() not in existing_by_name
-    ]
+    new_members = [m for m in members if _key(m) not in existing_by_key]
     for m in new_members:
         m.id = await _persist(db, m)
     log.info(
@@ -252,12 +310,19 @@ async def sync_guild(
                 config.blizzard_client_secret,  # type: ignore[arg-type]
                 region=region,
             ) as bz:
-                ranks = {
-                    nm.lower(): (level, rank)
-                    for nm, _rlm, level, rank in await bz.guild_roster(name, realm)
-                }
+                # Blizzard's roster carries each character's realm, so ranks
+                # are matched by (name, realm); a bare name is used only when
+                # one character on Blizzard's roster has it.
+                ranks: dict[tuple[str, str], tuple] = {}
+                by_bare_name: dict[str, list[tuple]] = defaultdict(list)
+                for nm, rlm, level, rank in await bz.guild_roster(name, realm):
+                    ranks[(nm.lower(), (rlm or "").lower())] = (level, rank)
+                    by_bare_name[nm.lower()].append((level, rank))
                 for m in members:
-                    info = ranks.get(m.character_name.lower())
+                    info = ranks.get(_key(m))
+                    if info is None:
+                        same_name = by_bare_name.get(m.character_name.lower()) or []
+                        info = same_name[0] if len(same_name) == 1 else None
                     if info:
                         m.level, m.guild_rank = info[0] or m.level, info[1]
                     await bz.enrich_character(m)
@@ -294,7 +359,7 @@ async def sync_guild(
     #     successful /characters fetch: a failed or empty roster (e.g. a key
     #     pointed at the wrong team) must never wipe every good tag.
     if wa_roster_synced and raider_names:
-        await db.clear_wowaudit_team_except(raider_names)
+        await db.clear_wowaudit_team_except(raider_names, keys=raider_keys)
 
     # Protect the core invariant: never let a successful-but-empty roster fetch
     # wipe the table. An empty `members` means the upstream returned nothing
@@ -308,7 +373,28 @@ async def sync_guild(
             "Roster fetch returned 0 members; skipping prune to protect the table."
         )
     elif prune:
-        pruned = await db.prune_missing(present_ids)
+        keep = set(present_ids)
+        # A raider WoW Audit knows but the Raider.IO guild roster does not
+        # (cross realm) only reaches `members` through WoW Audit. When WoW
+        # Audit did not answer with a roster this run, their absence says
+        # nothing, so they are kept rather than pruned as "left the guild".
+        if config.wowaudit_enabled and not (wa_roster_synced and raider_names):
+            keep.update(
+                m.id for m in stored_before if m.id is not None and m.wowaudit_team
+            )
+        stored_ids = {m.id for m in stored_before if m.id is not None}
+        stale = len(stored_ids - keep)
+        if not force_prune and _prune_blocked(stale, len(stored_ids)):
+            msg = (
+                f"Prune skipped: {stale} of {len(stored_ids)} stored members "
+                "were missing from the roster, which looks like a bad fetch. "
+                "Nothing was removed. If they really left, run `/sync` with "
+                "`force` on"
+            )
+            log.warning("%s", msg)
+            warnings.append(msg)
+        else:
+            pruned = await db.prune_missing(keep)
 
     # 5: persist the wishlists gathered from WoW Audit, refresh completion %.
     wishlist_items = 0
@@ -408,8 +494,13 @@ def _select_for_enrichment(
     max_age_hours: int,
     limit: int,
     now: datetime | None = None,
+    key=lambda m: m.character_name.lower(),
 ) -> list[Member]:
     """Pick which members to deep-enrich this run.
+
+    ``existing_by_name`` and ``raider_names`` are keyed by ``key(member)``:
+    the bare name by default, and ``(name, realm)`` from ``sync_guild`` so two
+    namesakes on connected realms are told apart.
 
     A member is skipped only if its stored row was enriched (has an item level)
     within ``max_age_hours``. Raiders are always (re)enriched when stale; other
@@ -421,7 +512,7 @@ def _select_for_enrichment(
     raiders_due: list[Member] = []
     others_due: list[Member] = []
     for m in members:
-        ex = existing_by_name.get(m.character_name.lower())
+        ex = existing_by_name.get(key(m))
         fresh = (
             cutoff is not None
             and ex is not None
@@ -431,13 +522,13 @@ def _select_for_enrichment(
         )
         if fresh:
             continue
-        if m.character_name.lower() in raider_names:
+        if key(m) in raider_names:
             raiders_due.append(m)
         else:
             others_due.append(m)
 
     def _last_synced(m: Member) -> str:
-        ex = existing_by_name.get(m.character_name.lower())
+        ex = existing_by_name.get(key(m))
         return (ex.last_synced if ex and ex.last_synced else "")
 
     others_due.sort(key=_last_synced)  # oldest (or never-synced) first

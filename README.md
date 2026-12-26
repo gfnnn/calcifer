@@ -58,7 +58,7 @@ automatically). See [`.env.example`](.env.example) for the full list.
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | ✅ (bot) | Discord bot token. |
-| `DISCORD_GUILD_ID` | optional | Register slash commands to one server instantly. |
+| `DISCORD_GUILD_ID` | recommended | Register slash commands to one server instantly, and pin the bot's home server: commands and buttons are refused everywhere else. |
 | `ADMIN_ROLE_NAME` | optional | Discord role allowed to run officer commands (default `Officer`). |
 | `GUILD_NAME` / `GUILD_REALM` / `GUILD_REGION` | optional | Defaults to `From the Ashes` / `hellfire` / `eu`. |
 | `DATABASE_PATH` | optional | SQLite file path (default `ftabot.db`). |
@@ -98,13 +98,13 @@ switch to the richer WoW Audit data set.
 
 | Command | Description |
 | --- | --- |
-| `/member <name> [realm]` | Full profile card for a character (role icons, class/spec, rank name, the season's raids; level for sub-cap characters, M+ score at cap). |
+| `/member <name> [realm]` | Full profile card for a character, found by name on any realm (`realm` is only needed when two characters share a name) (role icons, class/spec, rank name, the season's raids; level for sub-cap characters, M+ score at cap). |
 | `/roster` | The team's sign-up roster for the next raid, grouped confirmed / benched / absent (from WoW Audit). |
 | `/whois <@user>` | Characters linked to a Discord user. |
 | `/me` | Your own team characters at a glance (ilvl / M+ / vault / wishlist). *Team roster only.* |
 | `/stats` | Team roster summary (counts by role/class, average M+). *Team roster only.* |
 | `/gmreport` | **GM view**: guild health score, officers, composition, buff coverage. |
-| `/raidcheck [team]` | **Raid Leader view**: readiness board with per-raider flags. |
+| `/raidcheck [team]` | **Raid Leader view**: readiness board with per-raider flags. *Team roster only.* |
 | `/loot [player]` | Loot history for a team player, or the team fairness overview. *Team roster only.* |
 | `/wishlist <player>` | A team player's BiS wishlist progress. *Team roster only.* |
 | `/lootpriority <item>` | Advisory loot-council priority for a dropped item. *Team roster only.* |
@@ -114,7 +114,7 @@ switch to the richer WoW Audit data set.
 
 | Command | Description |
 | --- | --- |
-| `/sync [prune]` | Refresh the roster from the APIs. |
+| `/sync [prune] [force]` | Refresh the roster from the APIs. A sync refuses to remove more than a fifth of the stored roster in one run (a partial fetch would otherwise delete notes and links); `force` overrides that when people really did leave. |
 | `/link <name> [@user]` | Link/unlink a character to a Discord user. |
 | `/setmain <alt> [main]` | Flag a character as an alt of a main (or clear it). |
 | `/note <name> [text]` | Set/clear an officer note on a member. |
@@ -391,8 +391,8 @@ data to it, plus the host's liveness probe:
 
 | Route | Description |
 | --- | --- |
-| `POST /webhooks/raidhelper` | **Raid-Helper webhook**: verifies a shared secret (`?token=`/`X-Signature`), feeds the Weekly Events board and posts the alert. Answers 503 until `RAIDHELPER_WEBHOOK_SECRET` is set. |
-| `POST /api/upload/savedvars` | **Data-spine intake**: RCLootCouncil loot + GRM identity `.lua` (auth `SAVEDVARS_UPLOAD_SECRET`); the GM's `scripts/upload_savedvars.py` posts here. Answers 503 until the secret is set. |
+| `POST /webhooks/raidhelper` | **Raid-Helper webhook**: verifies a shared secret (the `X-Signature` header, or `?token=` when the sender can only be given a URL), feeds the Weekly Events board and posts the alert. Answers 503 until `RAIDHELPER_WEBHOOK_SECRET` is set. |
+| `POST /api/upload/savedvars` | **Data-spine intake**: RCLootCouncil loot + GRM identity `.lua` (auth `SAVEDVARS_UPLOAD_SECRET`, sent in the `X-Upload-Token` header; a token in the URL is refused); the GM's `scripts/upload_savedvars.py` posts here. Answers 503 until the secret is set. |
 | `GET /healthz` | Liveness for the host: DB reachable, member count, Discord gateway state. |
 
 Every other path returns 404.
@@ -444,6 +444,10 @@ Or use `/sync` from Discord whenever an officer wants an on-demand refresh.
 
 By default a sync **prunes** characters who are no longer on the guild roster.
 Pass `--no-prune` (CLI) or `prune: false` (`/sync`) to keep them.
+A prune that would remove more than a fifth of the stored roster in one run is
+skipped with a warning, because a partial roster fetch looks exactly like a mass
+departure and pruning deletes the officer-entered fields too. `/sync force: true`
+overrides it. Raiders that only WoW Audit knows are kept while WoW Audit is down.
 
 ---
 

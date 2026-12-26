@@ -535,3 +535,36 @@ async def test_journey_retention_loop_prunes_then_survives_an_error(
     assert "forgot 2 departed member(s)" in caplog.text
     assert "1 scout lead(s) marked as joined" in caplog.text
     assert "journey retention error" in caplog.text
+
+
+# --- daily backup ---------------------------------------------------------------
+
+
+async def test_backup_loop_takes_todays_copy_once_then_survives_an_error(
+    tmp_path, monkeypatch, caplog
+):
+    from ftabot import backup as backup_mod
+
+    cfg = _cfg(tmp_path)
+    async with Database(cfg.database_path):
+        pass  # the live database file exists
+
+    real_due, checks = backup_mod.backup_due, []
+
+    def _due(dest, now=None):
+        checks.append(dest)
+        if len(checks) == 3:
+            raise RuntimeError("disk is full")
+        if len(checks) == 4:
+            raise asyncio.CancelledError
+        return real_due(dest, now)
+
+    monkeypatch.setattr(serve.asyncio, "sleep", _noop_sleep)
+    monkeypatch.setattr(backup_mod, "backup_due", _due)
+    with caplog.at_level("INFO", logger="ftabot.serve"), pytest.raises(asyncio.CancelledError):
+        await serve._backup_loop(cfg)
+
+    copies = sorted((tmp_path / "backups").glob("ftabot-*.db"))
+    assert len(copies) == 1  # due on the first check, not on the second
+    assert f"backup: wrote {copies[0].name}" in caplog.text
+    assert "backup failed: disk is full" in caplog.text

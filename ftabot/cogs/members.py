@@ -13,6 +13,7 @@ from ..boards import guild_emoji_map
 from ..models import DEFAULT_EMBED_COLOR
 from ..ui import clip, me_card, member_embed, roster_embed
 from ._guards import _is_admin, require_team_member
+from ._lookup import find_character
 
 if TYPE_CHECKING:
     from ..bot import FtaBot
@@ -29,7 +30,7 @@ class MembersCog(commands.Cog):
     @app_commands.command(name="member", description="Show a guild member's profile.")
     @app_commands.describe(
         name="Character name",
-        realm="Realm slug (defaults to the guild realm)",
+        realm="Realm slug (only needed when two characters share the name)",
     )
     async def member(
         self,
@@ -37,14 +38,11 @@ class MembersCog(commands.Cog):
         name: str,
         realm: str | None = None,
     ) -> None:
-        realm = realm or self.cfg.guild_realm
-        m = await self.bot.db.get_member(name, realm, self.cfg.guild_region)
+        m, problem = await find_character(self.bot.db, self.cfg, name, realm)
         if m is None:
-            await interaction.response.send_message(
-                f"No member named **{name}** on **{realm}**. "
-                "Try `/roster` to see who's tracked, or ask an officer to `/sync`.",
-                ephemeral=True,
-            )
+            if problem.startswith("No member"):
+                problem += " Try `/roster` to see who's tracked, or ask an officer to `/sync`."
+            await interaction.response.send_message(problem, ephemeral=True)
             return
         # The in-game rank name (when GRM identity has been ingested) is shown in
         # place of the raw rank number.
@@ -53,11 +51,14 @@ class MembersCog(commands.Cog):
         )
         rank_name = identity.get("rank_name") if identity else None
         officer = _is_admin(interaction, self.cfg.admin_role_name)
+        # An officer's card carries the officer note. A card with a note on it
+        # is shown to the officer alone, never posted to the channel.
         await interaction.response.send_message(
             embed=member_embed(
                 m, include_private=officer, rank_name=rank_name,
                 emoji=guild_emoji_map(self.bot),
-            )
+            ),
+            ephemeral=officer and bool(m.notes),
         )
 
     @app_commands.command(

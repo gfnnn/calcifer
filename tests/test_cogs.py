@@ -44,6 +44,10 @@ class _Response:
     async def defer(self, *, thinking=False, **kw):
         self.deferred = True
 
+    def is_done(self):
+        """Like discord.py: True once the interaction has been answered."""
+        return self.sent or self.deferred or getattr(self, "edited", None) is not None
+
 
 class _Followup:
     def __init__(self):
@@ -91,6 +95,12 @@ class _Interaction:
         self.permissions = perms or _Perms()
         self.response = _Response()
         self.followup = _Followup()
+        self.original_edit = None
+
+    async def edit_original_response(self, *, embed=None, view=None, **kw):
+        """Edits the message a deferred component click came from."""
+        self.original_edit = (embed, view)
+        self.original_allowed_mentions = kw.get("allowed_mentions")
 
 
 class _Bot:
@@ -254,7 +264,7 @@ async def test_admin_lookup_unknown_member(db):
 async def test_admin_sync_invokes_sync_guild(db, monkeypatch):
     from ftabot.cogs import admin as admin_mod
 
-    async def _fake_sync(database, config, *, prune=True):
+    async def _fake_sync(database, config, *, prune=True, force_prune=False):
         return SyncResult(fetched=2, upserted=2, sources=("Raider.IO",))
 
     monkeypatch.setattr(admin_mod, "sync_guild", _fake_sync)
@@ -630,3 +640,145 @@ async def test_feed_test_falls_back_to_fetch_channel(db):
     await FeedsCog.test.callback(cog, it, _choice("wowhead"))
     assert channel.sent  # the sample alert was posted via fetch_channel
     assert "Posted" in it.response.content
+
+
+# --- /member: officer notes stay private --------------------------------------
+
+
+async def _note_on_ashbringer(db, text="trial ends soon"):
+    m = await db.get_member("Ashbringer", "hellfire", "eu")
+    await db.set_note(m.id, text)
+
+
+async def test_member_card_with_a_note_is_private_to_the_officer(db):
+    # An officer's card carries the officer note, so it must not be posted to
+    # the channel for everyone to read.
+    await _seed(db)
+    await _note_on_ashbringer(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    officer = _Interaction(perms=_Perms(manage_guild=True))
+    await MembersCog.member.callback(cog, officer, "Ashbringer")
+    assert any(f.name == "Notes" for f in officer.response.embed.fields)
+    assert officer.response.ephemeral is True
+
+
+async def test_member_card_without_a_note_stays_public_for_an_officer(db):
+    await _seed(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    officer = _Interaction(perms=_Perms(manage_guild=True))
+    await MembersCog.member.callback(cog, officer, "Ashbringer")
+    assert officer.response.ephemeral is False
+
+
+async def test_member_card_for_a_member_is_public_and_has_no_note(db):
+    await _seed(db)
+    await _note_on_ashbringer(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    member = _Interaction()
+    await MembersCog.member.callback(cog, member, "Ashbringer")
+    assert all(f.name != "Notes" for f in member.response.embed.fields)
+    assert member.response.ephemeral is False
+
+
+# --- /sync force: the prune-guard override ------------------------------------
+
+
+async def test_sync_command_passes_force_to_the_prune_guard(db, monkeypatch):
+    from ftabot.cogs import admin as admin_mod
+
+    seen = {}
+
+    async def _fake_sync(_db, _cfg, *, prune=True, force_prune=False):
+        seen.update(prune=prune, force_prune=force_prune)
+        return SyncResult(fetched=2, upserted=2, sources=("Raider.IO",))
+
+    monkeypatch.setattr(admin_mod, "sync_guild", _fake_sync)
+    cog = AdminCog(_Bot(db, _cfg()))
+    it = _Interaction(perms=_Perms(manage_guild=True))
+    await AdminCog.sync.callback(cog, it, prune=True, force=True)
+
+    assert seen == {"prune": True, "force_prune": True}
+
+
+# --- finding a character without knowing its realm ----------------------------
+#
+# Most of the guild is not on the guild's own realm (the live roster has about
+# a fifth on Hellfire), so a command that only looks on the guild realm cannot
+# find most characters unless the caller knows and types the realm slug.
+
+
+async def _cross_realm(db):
+    """Cowbear lives on Terokkar; there is an Ember on two realms."""
+    cow = await db.upsert_synced(Member("Cowbear", realm_slug="terokkar", role="TANK"))
+    await db.set_raid_team(cow, "Cinder")
+    await db.upsert_synced(Member("Ember", realm_slug="hellfire"))
+    await db.upsert_synced(Member("Ember", realm_slug="arathor"))
+    return cow
+
+
+async def test_member_finds_a_character_on_another_realm_by_name(db):
+    await _cross_realm(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    it = _Interaction()
+    await MembersCog.member.callback(cog, it, "cowbear")
+    assert isinstance(it.response.embed, discord.Embed)
+    assert "Cowbear" in it.response.embed.title
+
+
+async def test_member_asks_which_realm_when_two_characters_share_a_name(db):
+    await _cross_realm(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    it = _Interaction()
+    await MembersCog.member.callback(cog, it, "Ember")
+    assert it.response.embed is None and it.response.ephemeral is True
+    assert "arathor" in it.response.content and "hellfire" in it.response.content
+    assert "realm" in it.response.content
+
+    picked = _Interaction()
+    await MembersCog.member.callback(cog, picked, "Ember", realm="arathor")
+    assert isinstance(picked.response.embed, discord.Embed)
+
+
+async def test_member_with_a_realm_still_looks_only_there(db):
+    await _cross_realm(db)
+    cog = MembersCog(_Bot(db, _cfg()))
+    it = _Interaction()
+    await MembersCog.member.callback(cog, it, "Cowbear", realm="hellfire")
+    assert it.response.ephemeral is True
+    assert "No member named **Cowbear** on **hellfire**" in it.response.content
+
+
+async def test_officer_commands_reach_a_character_on_another_realm(db):
+    cow = await _cross_realm(db)
+    cog = AdminCog(_Bot(db, _cfg()))
+    officer = dict(perms=_Perms(manage_guild=True))
+
+    await AdminCog.note.callback(cog, _Interaction(**officer), "Cowbear", text="main tank")
+    await AdminCog.setofficer.callback(cog, _Interaction(**officer), "Cowbear", role="Loot")
+    ambiguous = _Interaction(**officer)
+    await AdminCog.note.callback(cog, ambiguous, "Ember", text="which one?")
+
+    stored = await db.get_member_by_id(cow)
+    assert (stored.notes, stored.officer_role) == ("main tank", "Loot")
+    # Two Embers: nothing is written to either until the officer says which.
+    assert ambiguous.response.ephemeral is True and "realm" in ambiguous.response.content
+    assert [m.notes for m in await db.search_members(name="Ember")] == [None, None]
+
+
+async def test_loot_and_wishlist_find_a_team_player_on_another_realm(db):
+    await _cross_realm(db)
+    await _team_caller_for(db, "Cowbear", "terokkar")
+    cog = ReportsCog(_Bot(db, _cfg()))
+
+    loot = _Interaction()
+    await ReportsCog.loot.callback(cog, loot, player="Cowbear")
+    assert "isn't on the team roster" not in (loot.followup.content or "")
+
+    wishlist = _Interaction()
+    await ReportsCog.wishlist.callback(cog, wishlist, "Cowbear")
+    assert "isn't on the team roster" not in (wishlist.followup.content or "")
+
+
+async def _team_caller_for(db, name, realm, user_id=42):
+    m = await db.get_member(name, realm, "eu")
+    await db.set_discord_link(m.id, str(user_id))

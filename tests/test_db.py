@@ -208,3 +208,16 @@ async def test_record_news_skips_items_missing_id_or_title(db):
         ]
     )
     assert inserted == 1
+
+
+async def test_clear_wowaudit_team_matches_by_name_or_by_name_and_realm(db):
+    for realm in ("hellfire", "arathor"):
+        await db.upsert_synced(
+            Member("Ember", realm_slug=realm, region="eu", wowaudit_team="Cinder")
+        )
+    # By name alone, both namesakes count as still on the team.
+    assert await db.clear_wowaudit_team_except(["Ember"]) == 0
+    # By (name, realm), only the one actually on it keeps the tag.
+    assert await db.clear_wowaudit_team_except([], keys=[("Ember", "Hellfire")]) == 1
+    assert (await db.get_member("Ember", "hellfire", "eu")).wowaudit_team == "Cinder"
+    assert (await db.get_member("Ember", "arathor", "eu")).wowaudit_team is None

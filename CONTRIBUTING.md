@@ -7,7 +7,7 @@ how changes flow into production. For the why-behind-the-code, read
 ## 1. Set up
 
 ```bash
-python -m pip install -r requirements-dev.txt   # runtime + test/lint deps
+python -m pip install -r requirements-dev.txt -c constraints.txt   # runtime + test/lint deps
 cp .env.example .env                             # fill in only what you need
 ```
 

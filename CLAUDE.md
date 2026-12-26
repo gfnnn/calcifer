@@ -20,6 +20,8 @@ references (`boards-contract.md` for building boards and the channel layout,
 # Install
 python -m pip install -r requirements.txt          # runtime
 python -m pip install -r requirements-dev.txt       # + test deps
+# Add `-c constraints.txt` to get the exact versions CI and the Docker image use
+# (constraints.txt pins them; its header says how to refresh it).
 
 # Lint (gates CI; config in ruff.toml)
 ruff check ftabot scripts tests                     # lint
@@ -130,6 +132,9 @@ Key flow and layering:
 - **`sync.py`** — orchestrates fetch → enrich → upsert → prune → loot/wishlist →
   snapshot, returning a `SyncResult`. `enrich_max_age_hours`/`enrich_limit` throttle
   re-enrichment; raiders are always enriched.
+  The **prune guard** (`PRUNE_GUARD_SHARE`) skips a prune that would remove a
+  large share of the stored roster (a partial fetch must never delete manual
+  fields); `force_prune` / `/sync force` overrides it.
 - **`metrics.py`** — pure scoring functions (activity, readiness, guild health,
   loot priority). No I/O — keep it pure and unit-test it directly. "Active"
   reads `last_login` (WoW Audit), else `last_crawled_at` (Raider.IO's crawl
@@ -236,7 +241,10 @@ Key flow and layering:
   `scores`, `invites` (officer-only), `journey` (the welcome team; also holds the journey's
   gateway listeners). `_guards.py` holds the shared `require_admin`/`_is_admin`
   permission gate (Manage-Server perm or the admin role) so every cog gates through
-  one helper. Registered in `bot.py:setup_hook`; setting `DISCORD_GUILD_ID` makes
+  one helper. `require_home_guild` runs in front of every gate (the command tree's
+  `interaction_check` and `_persistent.dispatch`): nothing is served outside the
+  home server, because *Manage Server* in someone's own server would pass the
+  officer check. Registered in `bot.py:setup_hook`; setting `DISCORD_GUILD_ID` makes
   commands appear instantly instead of ~1h global propagation. `BOT_COMMANDS_ENABLED=0`
   skips the cogs and clears any registered commands (the bot still runs feeds/boards).
 - **`ingest.py`** — the **only HTTP surface**: a small aiohttp listener (`Ingest`)
@@ -258,7 +266,8 @@ Key flow and layering:
   `/board`+`/page` cogs build their `PostGate` from this, so a `/posting mode`
   change applies on the next post. Loop-launch toggles stay env-only.
 - **`serve.py`** — all-in-one host entry point: runs the bot, the periodic sync,
-  the feed/board/score/digest loops and the ingest listener as asyncio tasks on
+  the feed/board/score/digest loops, the daily database backup (`backup.py`,
+  `BACKUPS_ENABLED`) and the ingest listener as asyncio tasks on
   one loop. A long-running
   task dying brings the process down so the host restarts cleanly; one-shot setup
   tasks finishing does not.
