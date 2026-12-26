@@ -108,3 +108,27 @@ def test_unparsable_numbers_are_recorded_once(monkeypatch):
     c = Config.from_env()
     assert c.discord_guild_id is None
     assert c.unparsed_env == ("DISCORD_GUILD_ID", "DIGEST_FLUSH_HOURS")
+
+
+def test_zero_is_a_real_value_not_a_missing_one(monkeypatch):
+    # "0" is a deliberate setting here: only the GM counts as an officer, and
+    # every timed key is announced. It must not fall back to the default.
+    monkeypatch.setenv("OFFICER_RANK_MAX", "0")
+    monkeypatch.setenv("MPLUS_ALERT_MIN_LEVEL", "0")
+    c = Config.from_env()
+    assert c.officer_rank_max == 0
+    assert c.mplus_alert_min_level == 0
+
+
+def test_unset_numbers_keep_their_defaults(monkeypatch):
+    monkeypatch.delenv("OFFICER_RANK_MAX", raising=False)
+    monkeypatch.delenv("MPLUS_ALERT_MIN_LEVEL", raising=False)
+    c = Config.from_env()
+    assert (c.officer_rank_max, c.mplus_alert_min_level) == (2, 18)
+
+
+def test_an_unreadable_decimal_is_reported_like_an_unreadable_integer(monkeypatch):
+    monkeypatch.setenv("PROG_ALERT_THRESHOLD", "thirty")
+    c = Config.from_env()
+    assert c.prog_alert_threshold == 30.0
+    assert "PROG_ALERT_THRESHOLD" in c.unparsed_env
