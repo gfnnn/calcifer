@@ -48,6 +48,12 @@ _ESCAPES = {
 }
 
 
+# Real addon dumps nest a dozen or so tables deep. The reader is recursive, so
+# a bound keeps a hostile or corrupt file a clean parse error instead of a
+# RecursionError from deep inside the interpreter.
+_MAX_DEPTH = 100
+
+
 class LuaParseError(ValueError):
     """Raised when the input is not the SavedVariables data subset we accept."""
 
@@ -55,12 +61,13 @@ class LuaParseError(ValueError):
 class _Parser:
     """A tiny recursive-descent reader over the SavedVariables data grammar."""
 
-    __slots__ = ("text", "pos", "n")
+    __slots__ = ("text", "pos", "n", "depth")
 
     def __init__(self, text: str):
         self.text = text
         self.pos = 0
         self.n = len(text)
+        self.depth = 0
 
     # -- scanning helpers ----------------------------------------------------
 
@@ -192,6 +199,15 @@ class _Parser:
         return _ESCAPES.get(c, c)
 
     def _parse_table(self) -> dict[LuaValue, LuaValue]:
+        if self.depth >= _MAX_DEPTH:
+            raise self._error("tables nested too deeply")
+        self.depth += 1
+        try:
+            return self._parse_table_body()
+        finally:
+            self.depth -= 1
+
+    def _parse_table_body(self) -> dict[LuaValue, LuaValue]:
         self.pos += 1  # consume '{'
         result: dict[LuaValue, LuaValue] = {}
         array_index = 1
@@ -207,6 +223,9 @@ class _Parser:
             if key is _POSITIONAL:
                 result[array_index] = value
                 array_index += 1
+            elif isinstance(key, dict):
+                # Legal Lua, but never SavedVariables data, and not hashable.
+                raise self._error("a table cannot be used as a table key")
             else:
                 result[key] = value
             self._skip_trivia()

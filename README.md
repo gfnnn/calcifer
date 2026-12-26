@@ -391,8 +391,8 @@ data to it, plus the host's liveness probe:
 
 | Route | Description |
 | --- | --- |
-| `POST /webhooks/raidhelper` | **Raid-Helper webhook**: verifies a shared secret (`?token=`/`X-Signature`), feeds the Weekly Events board and posts the alert. Answers 503 until `RAIDHELPER_WEBHOOK_SECRET` is set. |
-| `POST /api/upload/savedvars` | **Data-spine intake**: RCLootCouncil loot + GRM identity `.lua` (auth `SAVEDVARS_UPLOAD_SECRET`); the GM's `scripts/upload_savedvars.py` posts here. Answers 503 until the secret is set. |
+| `POST /webhooks/raidhelper` | **Raid-Helper webhook**: verifies a shared secret (the `X-Signature` header, or `?token=` when the sender can only be given a URL), feeds the Weekly Events board and posts the alert. Answers 503 until `RAIDHELPER_WEBHOOK_SECRET` is set. |
+| `POST /api/upload/savedvars` | **Data-spine intake**: RCLootCouncil loot + GRM identity `.lua` (auth `SAVEDVARS_UPLOAD_SECRET`, sent in the `X-Upload-Token` header; a token in the URL is refused); the GM's `scripts/upload_savedvars.py` posts here. Answers 503 until the secret is set. |
 | `GET /healthz` | Liveness for the host: DB reachable, member count, Discord gateway state. |
 
 Every other path returns 404.

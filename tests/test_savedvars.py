@@ -267,3 +267,25 @@ def test_dump_round_trips_scalars_tables_and_empty():
 def test_dump_rejects_unserialisable_type():
     with pytest.raises(TypeError, match="cannot serialise"):
         dump({"bad": object()})
+
+
+# --- hostile or broken shapes are parse errors, not crashes -------------------
+
+
+def test_absurdly_deep_nesting_is_a_parse_error():
+    text = "X = " + "{" * 5000 + "}" * 5000
+    with pytest.raises(LuaParseError, match="nested too deeply"):
+        parse_savedvariables(text)
+
+
+def test_nesting_a_real_addon_would_use_still_parses():
+    text = "X = " + "{" * 40 + "1" + "}" * 40
+    value = parse_savedvariables(text)["X"]
+    for _ in range(40):
+        value = value[1]
+    assert value == 1
+
+
+def test_a_table_used_as_a_key_is_a_parse_error():
+    with pytest.raises(LuaParseError, match="table key"):
+        parse_savedvariables("X = { [{}] = 1 }")

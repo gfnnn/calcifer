@@ -6,6 +6,8 @@ from ftabot.spine import ingest_savedvars
 
 SWORD = "|cffa335ee|Hitem:212396::::::::80:::::|h[Ember Greatsword]|h|r"
 
+_TOKEN = {"X-Upload-Token": "s3cret"}
+
 RCLC_LUA = f"""
 RCLootCouncilLootDB = {{
     ["Calcifer-Hellfire"] = {{
@@ -135,7 +137,7 @@ async def test_ingest_grm_skips_account_whose_main_is_untracked(db):
 async def test_uploaded_identity_is_stored(tmp_path, ingest_client):
     cfg = Config(database_path=str(tmp_path / "id.db"), savedvars_upload_secret="s3cret")
     client, ingest = await ingest_client(cfg)
-    resp = await client.post("/api/upload/savedvars?token=s3cret", data=GRM_LUA)
+    resp = await client.post("/api/upload/savedvars", data=GRM_LUA, headers=_TOKEN)
     assert resp.status == 200, await resp.text()
     record = await ingest.db.get_identity("Calcifer", cfg.guild_realm, cfg.guild_region)
     assert record["is_main"] is True
@@ -148,7 +150,7 @@ async def test_combined_upload_detects_both(tmp_path, ingest_client):
     cfg = Config(database_path=str(tmp_path / "both.db"), savedvars_upload_secret="s3cret")
     client, _ = await ingest_client(cfg)
     resp = await client.post(
-        "/api/upload/savedvars?token=s3cret", data=RCLC_LUA + "\n" + GRM_LUA
+        "/api/upload/savedvars", data=RCLC_LUA + "\n" + GRM_LUA, headers=_TOKEN
     )
     assert resp.status == 200, await resp.text()
     body = await resp.json()
@@ -172,7 +174,9 @@ async def test_upload_disabled_without_secret(tmp_path, ingest_client):
 
 async def test_upload_rejects_wrong_secret(tmp_path, ingest_client):
     client, _ = await ingest_client(_cfg(tmp_path, secret="s3cret"))
-    resp = await client.post("/api/upload/savedvars?token=nope", data=RCLC_LUA)
+    resp = await client.post(
+        "/api/upload/savedvars", data=RCLC_LUA, headers={"X-Upload-Token": "nope"}
+    )
     assert resp.status == 401
 
 
@@ -195,26 +199,31 @@ async def test_upload_accepts_a_multi_megabyte_dump(tmp_path, ingest_client):
     # Real dumps exceed aiohttp's 1 MB default body cap; the listener raises it.
     client, _ = await ingest_client(_cfg(tmp_path, secret="s3cret"))
     padding = "-- " + "x" * (2 * 1024 * 1024) + "\n"
-    resp = await client.post("/api/upload/savedvars?token=s3cret", data=padding + RCLC_LUA)
+    resp = await client.post(
+        "/api/upload/savedvars", data=padding + RCLC_LUA, headers=_TOKEN
+    )
     assert resp.status == 200, await resp.text()
 
 
 async def test_upload_empty_body_is_400(tmp_path, ingest_client):
     client, _ = await ingest_client(_cfg(tmp_path, secret="s3cret"))
-    resp = await client.post("/api/upload/savedvars?token=s3cret", data="   ")
+    resp = await client.post("/api/upload/savedvars", data="   ", headers=_TOKEN)
     assert resp.status == 400
 
 
 async def test_upload_unparseable_is_400(tmp_path, ingest_client):
     client, _ = await ingest_client(_cfg(tmp_path, secret="s3cret"))
-    resp = await client.post("/api/upload/savedvars?token=s3cret", data="DB = {{{ broken")
+    resp = await client.post(
+        "/api/upload/savedvars", data="DB = {{{ broken", headers=_TOKEN
+    )
     assert resp.status == 400
 
 
 async def test_upload_unrecognised_addon_is_422(tmp_path, ingest_client):
     client, _ = await ingest_client(_cfg(tmp_path, secret="s3cret"))
     resp = await client.post(
-        "/api/upload/savedvars?token=s3cret", data='SomethingElseDB = { ["x"] = 1 }'
+        "/api/upload/savedvars", data='SomethingElseDB = { ["x"] = 1 }',
+        headers=_TOKEN,
     )
     assert resp.status == 422
 
@@ -256,3 +265,55 @@ async def test_apply_accounts_leaves_non_grm_rows_untouched(db):
     await db.apply_accounts([Account(main=("calcifer", "hellfire"))])
     shadow = await db.get_member("Shadow", "hellfire", "eu")
     assert shadow.is_main is False and shadow.main_character_id == main.id
+
+
+# --- upload hardening ---------------------------------------------------------
+
+
+async def _upload(ingest_client, tmp_path, body, **kw):
+    cfg = Config(database_path=str(tmp_path / "up.db"), savedvars_upload_secret="s3cret")
+    client, _ = await ingest_client(cfg)
+    kw.setdefault("headers", {"X-Upload-Token": "s3cret"})
+    return await client.post(kw.pop("path", "/api/upload/savedvars"), data=body, **kw)
+
+
+async def test_upload_of_absurdly_nested_lua_is_a_clean_400(tmp_path, ingest_client):
+    resp = await _upload(ingest_client, tmp_path, "X = " + "{" * 5000 + "}" * 5000)
+    assert resp.status == 400
+    assert "Could not parse" in (await resp.json())["detail"]
+
+
+async def test_upload_with_a_table_as_a_key_is_a_clean_400(tmp_path, ingest_client):
+    resp = await _upload(ingest_client, tmp_path, "X = { [{}] = 1 }")
+    assert resp.status == 400
+
+
+async def test_upload_token_in_the_url_is_refused(tmp_path, ingest_client):
+    # A secret in a query string ends up in host and proxy request logs; the
+    # uploader script has always sent it as a header.
+    resp = await _upload(
+        ingest_client, tmp_path, RCLC_LUA,
+        path="/api/upload/savedvars?token=s3cret", headers={},
+    )
+    assert resp.status == 401
+    assert "X-Upload-Token" in (await resp.json())["detail"]
+
+
+async def test_upload_parses_off_the_event_loop(tmp_path, ingest_client, monkeypatch):
+    # A multi-megabyte dump takes seconds to parse; on the loop that would
+    # stall the Discord heartbeat and every command.
+    import threading
+
+    from ftabot.services import savedvars
+
+    seen = {}
+    real = savedvars.parse_savedvariables
+
+    def _spy(text):
+        seen["thread"] = threading.current_thread()
+        return real(text)
+
+    monkeypatch.setattr(savedvars, "parse_savedvariables", _spy)
+    resp = await _upload(ingest_client, tmp_path, RCLC_LUA)
+    assert resp.status == 200, await resp.text()
+    assert seen["thread"] is not threading.main_thread()

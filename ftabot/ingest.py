@@ -114,7 +114,9 @@ class Ingest:
         secret = config.raidhelper_webhook_secret
         if not secret:
             return _error(503, "Raid-Helper webhook disabled. Set RAIDHELPER_WEBHOOK_SECRET.")
-        provided = request.query.get("token") or request.headers.get("X-Signature")
+        # Raid-Helper is configured with one URL, so the token may ride in the
+        # query string here; the header wins when both are sent.
+        provided = request.headers.get("X-Signature") or request.query.get("token")
         if not _secret_matches(provided, secret):
             return _error(401, "Invalid webhook secret.")
 
@@ -184,15 +186,22 @@ class Ingest:
         secret = config.savedvars_upload_secret
         if not secret:
             return _error(503, "Upload disabled. Set SAVEDVARS_UPLOAD_SECRET to enable it.")
-        provided = request.query.get("token") or request.headers.get("X-Upload-Token")
-        if not _secret_matches(provided, secret):
+        # Header only. A secret in the query string is written to host and
+        # proxy request logs, and the uploader script has always used the header.
+        if "token" in request.query:
+            return _error(
+                401, "Send the upload token in the X-Upload-Token header, not the URL."
+            )
+        if not _secret_matches(request.headers.get("X-Upload-Token"), secret):
             return _error(401, "Invalid upload token.")
 
         raw = (await request.read()).decode("utf-8", "replace")
         if not raw.strip():
             return _error(400, "Empty upload.")
         try:
-            data = savedvars.parse_savedvariables(raw)
+            # Off the event loop: a multi-megabyte dump takes seconds to read,
+            # which would otherwise stall the Discord heartbeat and commands.
+            data = await asyncio.to_thread(savedvars.parse_savedvariables, raw)
         except savedvars.LuaParseError as exc:
             return _error(400, f"Could not parse SavedVariables: {exc}")
 
