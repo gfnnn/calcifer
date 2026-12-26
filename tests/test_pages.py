@@ -351,3 +351,60 @@ async def test_content_doc_corrupt_json_reads_as_missing(db):
     assert await db.get_content_doc("page_rules_info") is None
     # The page falls back to the bundled copy rather than vanishing.
     assert (await load_page_doc(db, RULES)).get("posts")
+
+
+# --- a repost that fails part-way --------------------------------------------
+
+
+class _FlakyMessenger(FakeMessenger):
+    """Sends succeed until ``fail_on`` (1-based), which raises like Discord."""
+
+    def __init__(self, fail_on: int):
+        super().__init__()
+        self.fail_on = fail_on
+
+    async def send(self, channel_id, payload) -> str:
+        if len(self.sent) + 1 == self.fail_on:
+            raise RuntimeError("discord said no")
+        return await super().send(channel_id, payload)
+
+
+async def test_a_first_post_that_fails_part_way_leaves_nothing_behind(db):
+    import pytest
+
+    row = await _place(db)
+    flaky = _FlakyMessenger(fail_on=3)  # the bundled page is three messages
+    with pytest.raises(RuntimeError):
+        await refresh_page(db, Config(), RULES, row, flaky, _LIVE)
+
+    # The two messages that did go out are removed again, so the next attempt
+    # cannot leave a second copy of them in the channel.
+    assert [(c, i) for c, i, _ in flaky.sent] == flaky.deleted
+    assert (await db.get_sticky_page(RULES.name))["message_ids"] == []
+
+    # And the next tick posts the page cleanly.
+    good = FakeMessenger()
+    assert await refresh_page(db, Config(), RULES, row, good, _LIVE) == "created"
+    assert len(good.sent) == 3
+
+
+async def test_a_failed_repost_keeps_the_old_copy_up(db):
+    import pytest
+
+    messenger = FakeMessenger()
+    row = await _place(db)
+    await refresh_page(db, Config(), RULES, row, messenger, _LIVE)
+    old_ids = (await db.get_sticky_page(RULES.name))["message_ids"]
+
+    # A copy change with a different number of posts forces a clean re-post.
+    await db.set_content_doc(RULES.content_doc, {"posts": ["# One", "# Two"]})
+    row = await db.get_sticky_page(RULES.name)
+    flaky = _FlakyMessenger(fail_on=2)
+    flaky._next = 500  # ids that cannot collide with the old page's
+    with pytest.raises(RuntimeError):
+        await refresh_page(db, Config(), RULES, row, flaky, _LIVE)
+
+    # The old page is untouched and still what the database points at; only
+    # the half-posted new copy was cleaned up.
+    assert all(mid not in old_ids for _c, mid in flaky.deleted)
+    assert (await db.get_sticky_page(RULES.name))["message_ids"] == old_ids

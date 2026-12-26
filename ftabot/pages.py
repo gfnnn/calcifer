@@ -212,10 +212,20 @@ async def refresh_page(
                 return "edited"
         # Post count changed or a message is gone — fall through to a clean re-post.
 
-    # First post, channel move, or self-heal: drop the old copy, post fresh.
+    # First post, channel move, or self-heal: post fresh, then drop the old copy.
+    # The new copy goes up first so a send that fails part-way (a rate limit, a
+    # Discord hiccup) can be undone: the messages already sent are removed, the
+    # old page stays up and stays what the database points at, and the next
+    # tick retries from a clean slate instead of leaving duplicates behind.
     moved = bool(message_ids) and row.get("posted_channel_id") != channel_id
+    new_ids: list[str] = []
+    try:
+        for post in payload.posts:
+            new_ids.append(await messenger.send(channel_id, _payload(post)))
+    except Exception:
+        await _delete_messages(messenger, channel_id, new_ids)
+        raise
     await _delete_messages(messenger, row.get("posted_channel_id"), message_ids)
-    new_ids = [await messenger.send(channel_id, _payload(post)) for post in payload.posts]
     await db.set_sticky_page_messages(page.name, new_ids, payload.fingerprint, channel_id)
     if not message_ids:
         return "created"
