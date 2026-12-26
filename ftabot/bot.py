@@ -9,12 +9,26 @@ from __future__ import annotations
 import logging
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
+from .cogs._guards import require_home_guild
 from .config import Config
 from .db import Database
 
 log = logging.getLogger("ftabot")
+
+
+class HomeGuildTree(app_commands.CommandTree):
+    """The command tree, serving slash commands in the home server only.
+
+    The officer gates trust *Manage Server*, which anyone holds in a server of
+    their own, so every command is refused anywhere but home (see
+    ``_guards.in_home_guild``).
+    """
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await require_home_guild(interaction, self.client.config)
 
 
 class FtaBot(commands.Bot):
@@ -26,7 +40,9 @@ class FtaBot(commands.Bot):
         # one: Server Members (joins, leaves, role changes), requested only when
         # JOURNEY_ENABLED is on. Message Content is never requested.
         intents.members = config.journey_enabled
-        super().__init__(command_prefix="!fta ", intents=intents)
+        super().__init__(
+            command_prefix="!fta ", intents=intents, tree_cls=HomeGuildTree
+        )
         self.config = config
         self.db = Database(config.database_path)
 
@@ -92,6 +108,11 @@ class FtaBot(commands.Bot):
         else:
             await self.tree.sync()
             log.info("Slash commands synced globally (may take up to 1h to appear)")
+            log.warning(
+                "DISCORD_GUILD_ID is not set: commands are registered globally. "
+                "They are served while the bot is in exactly one server; set "
+                "DISCORD_GUILD_ID to pin its home server."
+            )
 
     async def on_ready(self) -> None:
         log.info("Logged in as %s (%s members in DB)", self.user, await self.db.count())

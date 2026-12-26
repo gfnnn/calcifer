@@ -239,7 +239,10 @@ Key flow and layering:
   `scores`, `invites` (officer-only), `journey` (the welcome team; also holds the journey's
   gateway listeners). `_guards.py` holds the shared `require_admin`/`_is_admin`
   permission gate (Manage-Server perm or the admin role) so every cog gates through
-  one helper. Registered in `bot.py:setup_hook`; setting `DISCORD_GUILD_ID` makes
+  one helper. `require_home_guild` runs in front of every gate (the command tree's
+  `interaction_check` and `_persistent.dispatch`): nothing is served outside the
+  home server, because *Manage Server* in someone's own server would pass the
+  officer check. Registered in `bot.py:setup_hook`; setting `DISCORD_GUILD_ID` makes
   commands appear instantly instead of ~1h global propagation. `BOT_COMMANDS_ENABLED=0`
   skips the cogs and clears any registered commands (the bot still runs feeds/boards).
 - **`ingest.py`** — the **only HTTP surface**: a small aiohttp listener (`Ingest`)

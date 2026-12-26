@@ -58,7 +58,7 @@ automatically). See [`.env.example`](.env.example) for the full list.
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | ✅ (bot) | Discord bot token. |
-| `DISCORD_GUILD_ID` | optional | Register slash commands to one server instantly. |
+| `DISCORD_GUILD_ID` | recommended | Register slash commands to one server instantly, and pin the bot's home server: commands and buttons are refused everywhere else. |
 | `ADMIN_ROLE_NAME` | optional | Discord role allowed to run officer commands (default `Officer`). |
 | `GUILD_NAME` / `GUILD_REALM` / `GUILD_REGION` | optional | Defaults to `From the Ashes` / `hellfire` / `eu`. |
 | `DATABASE_PATH` | optional | SQLite file path (default `ftabot.db`). |

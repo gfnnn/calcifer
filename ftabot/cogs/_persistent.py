@@ -30,6 +30,8 @@ from collections.abc import Awaitable, Callable
 
 import discord
 
+from ._guards import require_home_guild
+
 PREFIX = "calcifer"
 _MAX_CUSTOM_ID = 100
 
@@ -63,6 +65,9 @@ async def dispatch(interaction: discord.Interaction, namespace: str, action: str
                    args: list[str]) -> None:
     """Route a click to its handler. An unknown action (a button from a build
     that has since removed it) gets a quiet reply rather than a failed click."""
+    config = getattr(getattr(interaction, "client", None), "config", None)
+    if config is not None and not await require_home_guild(interaction, config):
+        return
     fn = HANDLERS.get((namespace, action))
     if fn is None:
         await interaction.response.send_message(
