@@ -11,7 +11,7 @@ from discord.ext import commands
 from .. import views
 from ..models import DEFAULT_EMBED_COLOR
 from ..ui import TITLE_LIMIT, clip
-from ._guards import require_gm, require_team_member
+from ._guards import require_gm, require_team_member, require_team_or_officer
 from ._lookup import find_character
 
 if TYPE_CHECKING:
@@ -88,8 +88,8 @@ class ReportsCog(commands.Cog):
     async def raidcheck(
         self, interaction: discord.Interaction, team: str | None = None
     ) -> None:
-        if not await require_team_member(
-            self.bot.db, interaction, action="see the readiness board"
+        if not await require_team_or_officer(
+            self.bot.db, interaction, self.cfg, action="see the readiness board"
         ):
             return
         await interaction.response.defer(thinking=True)

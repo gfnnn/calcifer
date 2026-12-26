@@ -13,7 +13,8 @@ slash command by the bot's command tree and to every button by
 ``_persistent.dispatch``), so no gate is ever evaluated outside the home server.
 
 plus :func:`require_team_member`, the team-chemistry-roster gate used by the
-member-facing data commands, and :func:`require_staff`, the welcome-team gate
+member-facing data commands, :func:`require_team_or_officer`, the same gate
+opened to officers and the GM, and :func:`require_staff`, the welcome-team gate
 (Flamekeeper / Officer / GM) on the onboarding journey's buttons and commands.
 """
 
@@ -128,6 +129,12 @@ async def require_gm(
     return False
 
 
+async def _on_team(db: "Database", interaction: discord.Interaction) -> bool:
+    """True when a character linked to the caller has an effective team."""
+    linked = await db.search_members(discord_id=str(interaction.user.id))
+    return any(m.effective_team for m in linked)
+
+
 async def require_team_member(
     db: "Database",
     interaction: discord.Interaction,
@@ -140,12 +147,37 @@ async def require_team_member(
     an effective team (a manual ``raid_team`` or the synced WoW Audit team).
     Otherwise replies (ephemeral) and returns False.
     """
-    linked = await db.search_members(discord_id=str(interaction.user.id))
-    if any(m.effective_team for m in linked):
+    if await _on_team(db, interaction):
         return True
     await interaction.response.send_message(
         f"Only members of the team roster can {action}. "
         "Ask an officer if you should be on it.",
+        ephemeral=True,
+    )
+    return False
+
+
+async def require_team_or_officer(
+    db: "Database",
+    interaction: discord.Interaction,
+    config: "Config",
+    *,
+    action: str = "use this command",
+) -> bool:
+    """True for the team roster, an officer or the GM; otherwise reply and False.
+
+    For raid-leading views: leadership needs them whether or not one of their
+    own characters is linked and on the team.
+    """
+    if (
+        _is_gm(interaction, config.gm_discord_id)
+        or _is_admin(interaction, config.admin_role_name)
+        or await _on_team(db, interaction)
+    ):
+        return True
+    await interaction.response.send_message(
+        f"Only the team roster and officers can {action}. "
+        "Ask an officer if you should be on the roster.",
         ephemeral=True,
     )
     return False

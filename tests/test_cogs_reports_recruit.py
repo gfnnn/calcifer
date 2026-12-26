@@ -10,8 +10,11 @@ real temp-file ``db`` fixture, seeding loot/wishlist/snapshots as needed.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import discord
+import pytest
 
 from ftabot.cogs.recruit import RecruitCog
 from ftabot.cogs.reports import ReportsCog, _fmt
@@ -30,6 +33,40 @@ async def test_raidcheck_is_refused_off_the_team_roster(db):
     await ReportsCog.raidcheck.callback(cog, it, team=None)
     assert it.response.ephemeral is True
     assert "team roster" in it.response.content
+    assert it.followup.sent is False
+
+
+def _role_holder(role: str):
+    member = MagicMock(spec=discord.Member)
+    member.id = 555
+    member.roles = [SimpleNamespace(name=role)]
+    return member
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        pytest.param(lambda: _Interaction(user=_role_holder("Officer")), id="officer-role"),
+        pytest.param(lambda: _Interaction(perms=_Perms(manage_guild=True)), id="manage-server"),
+        pytest.param(lambda: _Interaction(user=SimpleNamespace(id=777)), id="gm"),
+    ],
+)
+async def test_raidcheck_allows_leadership_without_a_team_character(db, caller):
+    # Officers and the GM run raids without necessarily raiding on the team.
+    await _seed(db)
+    cog = ReportsCog(_Bot(db, _cfg(gm_discord_id=777)))
+    it = caller()
+    await ReportsCog.raidcheck.callback(cog, it, team=None)
+    assert it.response.deferred is True
+    assert "Ashbringer" in it.followup.embed.description
+
+
+async def test_raidcheck_refuses_other_roles(db):
+    await _seed(db)
+    cog = ReportsCog(_Bot(db, _cfg(gm_discord_id=777)))
+    it = _Interaction(user=_role_holder("Visitor"))
+    await ReportsCog.raidcheck.callback(cog, it, team=None)
+    assert it.response.ephemeral is True
     assert it.followup.sent is False
 
 
