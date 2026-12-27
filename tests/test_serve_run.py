@@ -74,6 +74,7 @@ def _patch_common(monkeypatch, *, sources):
     monkeypatch.setattr(serve, "_journey_retention_loop", _forever)
     monkeypatch.setattr(serve, "_journey_nudge_loop", _forever)
     monkeypatch.setattr(serve, "_backup_loop", _forever)
+    monkeypatch.setattr(serve, "_status_loop", _forever)
     monkeypatch.setattr(serve.asyncio, "create_task", _spy)
     return created, captured
 
@@ -97,13 +98,14 @@ async def test_run_launches_every_task_when_fully_configured(tmp_path, monkeypat
         sync_interval_minutes=10,
         journey_enabled=True,
         journey_nudge_enabled=True,
+        status_push_token="t",
     )
 
     await serve._run(cfg)
 
     assert set(created) == {
         "ingest", "bot", "webhook-sender", "feeds", "digest", "boards", "scores", "sync",
-        "journey-retention", "journey-nudge", "backup",
+        "journey-retention", "journey-nudge", "backup", "status",
     }
     assert captured["ingest"].bot is not None  # bot exposed to /healthz
 

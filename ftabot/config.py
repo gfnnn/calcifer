@@ -243,6 +243,14 @@ class Config:
     # which no API can rebuild.
     backups_enabled: bool = True
 
+    # Status report (status.py): counts and states, pushed outbound to a
+    # key-value store in the GM's own Apify account. Off until a token is set.
+    status_push_token: str | None = None
+    status_push_store: str = "calcifer-status"
+    status_push_minutes: int = 5
+    # The deployed commit, filled in by deploy.sh.
+    version: str | None = None
+
     # Numeric settings that were set but could not be read as a number. The
     # value falls back to its default (or None), so record the name for the
     # deploy preflight instead of failing silently.
@@ -291,6 +299,11 @@ class Config:
     def scores_enabled(self) -> bool:
         """The recurring M+ score refresh runs only when an interval is set."""
         return self.score_refresh_minutes > 0
+
+    @property
+    def status_push_enabled(self) -> bool:
+        """The status report is sent only with a token and an interval."""
+        return bool(self.status_push_token) and self.status_push_minutes > 0
 
     @property
     def journey_cards_enabled(self) -> bool:
@@ -542,5 +555,11 @@ class Config:
             ),
             game_linked_channel_ids=_str_list("GAME_LINKED_CHANNEL_IDS"),
             backups_enabled=_bool("BACKUPS_ENABLED", True),
+            status_push_token=_clean(os.environ.get("STATUS_PUSH_TOKEN")),
+            status_push_store=(
+                _clean(os.environ.get("STATUS_PUSH_STORE")) or "calcifer-status"
+            ),
+            status_push_minutes=_int_or("STATUS_PUSH_MINUTES", 5),
+            version=_clean(os.environ.get("CALCIFER_VERSION")),
             unparsed_env=tuple(unparsed),
         )

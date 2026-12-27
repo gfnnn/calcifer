@@ -121,6 +121,9 @@ def check(config: Config) -> list[Finding]:
     if config.milestones_feed_enabled and not config.feeds_enabled:
         out.append(Finding("Milestones", WARN, "MILESTONES_FEED_ENABLED=1 but the feed loop is off, so nothing will post"))
 
+    if config.status_push_enabled:
+        out.append(Finding("Status report", OK, f"sent every {config.status_push_minutes} min"))
+
     # Onboarding journey ----------------------------------------------------
     if config.journey_enabled:
         detail = (

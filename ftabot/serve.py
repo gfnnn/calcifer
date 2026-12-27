@@ -9,6 +9,7 @@ Each piece turns itself on based on configuration:
   * Discord bot    — only if DISCORD_TOKEN is set
   * periodic sync  — only if SYNC_INTERVAL_MINUTES > 0
   * daily backup   — unless BACKUPS_ENABLED=0
+  * status report  — only if STATUS_PUSH_TOKEN is set
 
 Run with:  python -m ftabot.serve
 """
@@ -26,6 +27,7 @@ from .ingest import Ingest
 from .posting import PostBlocked
 from .runtime_settings import effective_post_gate
 from .services._http import new_session
+from .status import RUNS, WARNINGS, StatusPusher, collect
 from .sync import sync_guild
 
 log = logging.getLogger("ftabot.serve")
@@ -127,8 +129,10 @@ async def _feed_loop(config: Config, bot, sources) -> None:
                 if posted:
                     log.info("feeds: posted %d alert(s)", posted)
                 failures = 0
+                RUNS.ok("feeds")
             except Exception as exc:  # noqa: BLE001 - keep the loop alive
                 failures += 1
+                RUNS.failed("feeds")
                 log.warning("feed loop error (failure %d): %s", failures, exc)
             await asyncio.sleep(_retry_delay(interval, failures))
 
@@ -170,8 +174,10 @@ async def _board_loop(config: Config, bot) -> None:
                         log.warning("page %s failed: %s", row["page_name"], exc)
                     await asyncio.sleep(1)
             failures = 0
+            RUNS.ok("boards")
         except Exception as exc:  # noqa: BLE001 - keep the loop alive
             failures += 1
+            RUNS.failed("boards")
             log.warning("board loop error (failure %d): %s", failures, exc)
         await asyncio.sleep(_retry_delay(interval, failures))
 
@@ -196,8 +202,10 @@ async def _score_loop(config: Config, bot) -> None:
                         await refresh_boards(db, config, bot)
                         log.info("scores: %d updated, boards refreshed", len(changed))
                 failures = 0
+                RUNS.ok("scores")
             except Exception as exc:  # noqa: BLE001 - keep the loop alive
                 failures += 1
+                RUNS.failed("scores")
                 log.warning("score loop error (failure %d): %s", failures, exc)
             await asyncio.sleep(_retry_delay(interval, failures))
 
@@ -293,9 +301,34 @@ async def _backup_loop(config: Config) -> None:
                     backups.backup, config.database_path, dest
                 )
                 log.info("backup: wrote %s", target.name)
+            RUNS.ok("backup")
         except Exception as exc:  # noqa: BLE001 - keep the loop alive
+            RUNS.failed("backup")
             log.warning("backup failed: %s", exc)
         await asyncio.sleep(3600)
+
+
+async def _status_loop(config: Config, bot) -> None:
+    """Send the status report (counts and states only) on an interval."""
+    await asyncio.sleep(30)  # let the bot connect, so the first report is useful
+    interval = config.status_push_minutes * 60
+    failures = 0
+    async with new_session() as session:
+        pusher = StatusPusher(session, config.status_push_token, config.status_push_store)
+        while True:
+            try:
+                async with Database(config.database_path) as db:
+                    report = await collect(db, config, bot=bot)
+                await pusher.push(report)
+                failures = 0
+            except Exception as exc:  # noqa: BLE001 - keep the loop alive
+                failures += 1
+                # The type (and HTTP status) only: never a URL or a header.
+                log.warning(
+                    "status report not sent (failure %d): %s %s",
+                    failures, type(exc).__name__, getattr(exc, "status", ""),
+                )
+            await asyncio.sleep(_retry_delay(interval, failures))
 
 
 async def _periodic_sync(config: Config) -> None:
@@ -312,8 +345,10 @@ async def _periodic_sync(config: Config) -> None:
                 result = await sync_guild(db, config)
             log.info("scheduled sync: %s", result.summary())
             failures = 0
+            RUNS.ok("sync")
         except Exception as exc:  # noqa: BLE001 - keep the loop alive
             failures += 1
+            RUNS.failed("sync")
             log.warning("scheduled sync failed (failure %d): %s", failures, exc)
         await asyncio.sleep(_retry_delay(interval, failures))
 
@@ -354,6 +389,7 @@ async def _run(config: Config) -> None:
 
     # Inbound ingest listener (healthz + Raid-Helper webhook + addon upload).
     ingest = Ingest(config)
+    bot = None
     tasks.append(asyncio.create_task(ingest.serve(), name="ingest"))
     log.info("ingest listener on %s:%s", config.web_host, config.web_port)
 
@@ -433,6 +469,11 @@ async def _run(config: Config) -> None:
         tasks.append(asyncio.create_task(_backup_loop(config), name="backup"))
         log.info("daily database backup on")
 
+    # Status report for the GM's dashboard (off until a token is set).
+    if config.status_push_enabled:
+        tasks.append(asyncio.create_task(_status_loop(config, bot), name="status"))
+        log.info("status report every %d min", config.status_push_minutes)
+
     # Periodic sync (optional).
     if config.sync_interval_minutes > 0:
         tasks.append(asyncio.create_task(_periodic_sync(config), name="sync"))
@@ -448,6 +489,7 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    logging.getLogger().addHandler(WARNINGS)
     config = Config.from_env()
     asyncio.run(_run(config))
 

@@ -1128,6 +1128,7 @@ class Database:
             "content_hash": r["content_hash"],
             "enabled": bool(r["enabled"]),
             "promoted": bool(r["promoted"]),
+            "updated_at": r["updated_at"],
         }
 
     async def add_board(

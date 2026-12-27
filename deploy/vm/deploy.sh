@@ -25,6 +25,9 @@ if [ "${1:-}" = "--pull" ]; then
   echo "$before -> $(git rev-parse --short HEAD)"
 fi
 
+CALCIFER_VERSION=$(git rev-parse --short HEAD)
+export CALCIFER_VERSION
+
 say "Building the image"
 docker compose build
 

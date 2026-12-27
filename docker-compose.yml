@@ -18,6 +18,8 @@ services:
       # is rebuilt), and the port must match the mapping and health check below.
       DATABASE_PATH: /data/ftabot.db
       PORT: "8080"
+      # The commit deploy.sh is starting, for the status report.
+      CALCIFER_VERSION: ${CALCIFER_VERSION:-}
     volumes:
       # A plain folder next to this file, so a backup is just a file copy.
       - ./data:/data

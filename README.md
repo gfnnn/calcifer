@@ -487,6 +487,7 @@ overrides it. Raiders that only WoW Audit knows are kept while WoW Audit is down
 | `ftabot/wow_data.py` | Editable raid-buff table for comp coverage. |
 | `ftabot/cogs/` | Discord slash commands (`members`, `reports`, `alerts`, `admin`, `recruit`, `feeds`, `boards`, `pages`, `posting`, `scores`). |
 | `ftabot/ingest.py` | The only HTTP surface: `/healthz`, the Raid-Helper webhook, the SavedVariables upload. |
+| `ftabot/status.py` | The outbound status report (counts and states only) a private dashboard reads. |
 | `ftabot/serve.py` | All-in-one entry point: bot + loops + sync + ingest listener. |
 | `ftabot/ui.py` | Renders members into Discord embeds. |
 | `scripts/sync_cli.py` | Headless sync entry point. |

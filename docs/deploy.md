@@ -287,6 +287,23 @@ docker compose exec calcifer python -m scripts.smoke_all
 
 Continue with [First run](#first-run-bringing-the-bot-up-in-discord).
 
+### Optional: the status report
+
+The bot can send a small report every five minutes (connection, background jobs,
+boards, backups, roster totals: counts and states, never names or ids) to a
+key-value store in your own Apify account. A private dashboard reads it from
+there, so nothing on the VM has to be opened to the internet.
+
+1. In [Apify Console, Settings > API & Integrations](https://console.apify.com/settings/integrations)
+   create a new token. Turn on **Limit token permissions** and tick only
+   **Create** for key-value stores, at account level. The token can then write to
+   the store it creates and reach nothing else in the account.
+2. On the VM, put it in `.env` as `STATUS_PUSH_TOKEN=...` and run
+   `./deploy/vm/deploy.sh`.
+
+The store is called `calcifer-status` and the report is its `status` record. To
+stop sending, empty `STATUS_PUSH_TOKEN` and deploy again.
+
 ### Optional: the two inbound features
 
 The bot needs nothing inbound for boards, alerts or commands, and
